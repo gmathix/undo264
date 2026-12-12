@@ -43,10 +43,6 @@
 #define MAX_U8 255
 
 
-#define PERMUTE(type, p0, p1) \
-    type temp = *p0; \
-    *p0 = *p1;       \
-    *p1 = temp;
 
 extern int debugging;
 extern int frame_debug;
@@ -166,12 +162,34 @@ char* blockType_to_string(int bt);
 extern char* profile_to_string(int profile);
 
 
+/* nal_units_header_mvc_extension(), 3 bytes following the NAL header byte of
+ * NAL types 14 (prefix) and 20 (coded slice extension), when svc_extension_flag = 0 */
+typedef struct NalMvcExt {
+    bool     valid;           // extension was present, complete and svc_extension_flag = 0
+    bool     non_idr_flag;    // 1: not an IDR view component (IdrPicFlag = !non_idr_flag)
+    bool     anchor_pic_flag;
+    bool     inter_view_flag; // 1: this component may be used for inter-view prediction
+    uint8_t  priority_id;     // 6 bits
+    uint8_t  temporal_id;     // 3 bits
+    uint16_t view_id;         // 10 bits
+} NalMvcExt ;
+
 typedef struct NalUnit {
-    const uint8_t *data;   // pointer into original buffer (after start code)
+    const uint8_t *data;   // start of the RBSP buffer
+                           // it begins with the MVC header extension if there is one
+                           // use payload() / payload_size() below to skip it
+
     size_t        size;    // byte count AFTER emulation prevention removal
     uint8_t       ref_idc; // nal_ref_idc (bits 5-6 of first byte)
     uint8_t       type;    // nal_unit_type (low 5 bits of first byte)
+
+    uint8_t       ext_size;
+    bool          svc_extension_flag; // only meaningful when ext_size != 0. Unsupported by undo264 if set
+    NalMvcExt     mvc_ext;
 } NalUnit;
+
+static inline const uint8_t *nal_payload(const NalUnit *nal)      { return nal->data + nal->ext_size; }
+static inline size_t         nal_payload_size(const NalUnit *nal) { return nal->size - nal->ext_size; }
 
 typedef struct Coord {
     int16_t x;
