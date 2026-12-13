@@ -312,6 +312,10 @@ if(BUILD_TOOLS)
     add_executable(compare_streams src/tests/streamcomp.c)
     target_link_libraries(compare_streams PRIVATE undo264_warnings undo264_link)
     undo264_copy_mingw_runtime(compare_streams)
+
+    add_executable(nal_ext_test src/tests/nal_ext_test.c)
+    target_link_libraries(nal_ext_test PRIVATE undo264_core)
+    undo264_copy_mingw_runtime(nal_ext_test)
 endif()
 
 
