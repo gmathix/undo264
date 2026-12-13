@@ -179,7 +179,7 @@ void decoder_init(Undo264Context *ctx) {
 // yes this now does not to belong to nal.c anymore because a NALcoholic deleted that file
 int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 
-    bitreader_init(ctx->br, nal_unit->data, nal_unit->size);
+    bitreader_init(ctx->br, nal_payload(nal_unit), nal_payload_size(nal_unit));
 
     switch (nal_unit->type) {
         case NAL_SEI: return 0;
@@ -220,8 +220,7 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
         case NAL_CODED_SLICE_DATA_PARTITION_A:
         case NAL_CODED_SLICE_DATA_PARTITION_B:
         case NAL_CODED_SLICE_DATA_PARTITION_C:
-        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE:
-        case NAL_CODED_SLICE_EXTENSION: {
+        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE: {
 
             profiler_start_frame(ctx->prf);
 
@@ -270,6 +269,16 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
             return 0;
         }
+
+        /* MVC NAL units. Their headers are parsed in annexb.c (see nal_parse_header_extension()) but nothing
+         * consumes them yet: ignoring them leaves the base view, which is a plain AVC stream, and that is what
+         * the spec says a non-MVC decoder has to do (they must NOT go through the slice path:
+         * a non-base view slice would be decoded and output as an extra base view picture).
+         * TODO MVC: prefix NAL (14), subset SPS (15), coded slice extension (20) */
+        case NAL_PREFIX:
+        case NAL_SUBSET_SPS:
+        case NAL_CODED_SLICE_EXTENSION:
+            return 0;
 
         case NAL_UNSPECIFIED:
         case NAL_RS16:
