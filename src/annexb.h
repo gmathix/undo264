@@ -14,4 +14,8 @@ void    fill_nal_units (const uint8_t *buf, size_t size, NalUnit *p_nalArray, in
 uint8_t *nal_to_rbsp   (const uint8_t *buf, size_t size, size_t *p_rbspSize, struct Undo264Context *ctx);
 void    find_next_nal_unit(BitReader *br, struct Undo264Context *ctx);
 
+#define NAL_HEADER_EXT_SIZE 3
+
+void nal_parse_header_extension(NalUnit *nal);
+
 #endif //H264_ANNEXB_H

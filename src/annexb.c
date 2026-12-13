@@ -7,9 +7,63 @@
 
 #include "decoder.h"
 #include "global.h"
+#include "util/expgolomb.h"
 
 
 #include "util/formulas.h"
+
+
+
+/* Parses the NAL unit header extension, if the NAL unit type has one.
+ * Must be called once nal->data/size/type are set, data being the RBSP (emulation prevention bytes
+ * already removed, which matters: the extension bytes are subject to emulation prevention like the rest).
+ *
+ * Types 14 (prefix NAL unit) and 20 (coded slice extension) carry a 1-bit svc_extension_flag followed by
+ * either nal_unit_header_svc_extension() (flag = 1, SVC, not supported) or nal_unit_header_mvc_extension()
+ * (flag = 0), each 3 bytes long:
+ *
+ *   svc_extension_flag  u(1)
+ *   non_idr_flag        u(1)
+ *   priority_id         u(6)
+ *   view_id             u(10)
+ *   temporal_id         u(3)
+ *   anchor_pic_flag     u(1)
+ *   inter_view_flag     u(1)
+ *   reserved_one_bit    u(1)
+ *
+ * Type 21 (3D-AVC / MVCD) has its own extension and is out of scope, so it is treated as an unknown NAL unit.
+ */
+void nal_parse_header_extension(NalUnit *nal) {
+    nal->ext_size = 0;
+    nal->svc_extension_flag = false;
+    nal->mvc = (NalMvcExt) {0};
+
+    if (nal->type != NAL_PREFIX && nal->type != NAL_CODED_SLICE_EXTENSION)
+        return;
+
+    if (nal->data == NULL || nal->size < NAL_HEADER_EXT_SIZE) {
+        nal->ext_size = (uint8_t) (nal->data ? nal->size : 0);
+        return;
+    }
+    nal->ext_size = NAL_HEADER_EXT_SIZE;
+
+    const uint8_t *b = nal->data;
+    BitReader br;
+    bitreader_init(&br, b, NAL_HEADER_EXT_SIZE);
+
+    nal->svc_extension_flag = bitreader_read_bits(&br, 1) & 1;
+    if (nal->svc_extension_flag == 1)
+        return; // nal_unit_header_svc_extension(), layout is different, mvc stays invalid
+
+    nal->mvc.non_idr_flag    = read_u(&br, 1);
+    nal->mvc.priority_id     = read_u(&br, 6);
+    nal->mvc.view_id         = read_u(&br, 10);
+    nal->mvc.temporal_id     = read_u(&br, 3);
+    nal->mvc.anchor_pic_flag = read_u(&br, 1);
+    nal->mvc.inter_view_flag = read_u(&br, 1);
+    nal->mvc.valid           = true;
+}
+
 
 
 /* count start codes to find number of nal units */
@@ -70,7 +124,7 @@ void fill_nal_units(const uint8_t *buf, size_t size, NalUnit *p_nalUnits, int ma
 
 
                 /* new NAL unit */
-                NalUnit unit = {NULL, 0, 0, 0};
+                NalUnit unit = {0};
 
                 size_t rbsp_size = 0; // size after emulation prevention removal
                 unit.data = nal_to_rbsp(
@@ -133,6 +187,7 @@ void find_next_nal_unit(BitReader *br, Undo264Context *ctx) {
     nal->size = rbsp_size;
     nal->ref_idc = (header >> 5) & 0x03;
     nal->type = header & 0x1F;
+    nal_parse_header_extension(nal);
 
     // bitreader_skip_bits(br, _min((br->size - br->byte_pos) * 8, size * 8));
     br->byte_pos += size + (br->cache_pos >> 3);

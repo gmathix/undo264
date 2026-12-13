@@ -185,7 +185,7 @@ typedef struct NalUnit {
 
     uint8_t       ext_size;
     bool          svc_extension_flag; // only meaningful when ext_size != 0. Unsupported by undo264 if set
-    NalMvcExt     mvc_ext;
+    NalMvcExt     mvc;
 } NalUnit;
 
 static inline const uint8_t *nal_payload(const NalUnit *nal)      { return nal->data + nal->ext_size; }
