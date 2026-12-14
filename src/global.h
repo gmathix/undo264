@@ -107,7 +107,25 @@ enum Profile {
     PROFILE_HIGH_10         = 110,
     PROFILE_HIGH_422        = 122,
     PROFILE_HIGH_PRED_444   = 244,
+
+    /* profiles of Annexes F (SVC), G (MVC) and H (MVC + depth) that undo264 has to recognize,
+     * (subset SPS carry these) */
+    PROFILE_SCALABLE_BASELINE        =  83,
+    PROFILE_SCALABLE_HIGH            =  86,
+    PROFILE_MULTIVIEW_HIGH           = 118,
+    PROFILE_STEREO_HIGH              = 128,
+    PROFILE_MFC_HIGH                 = 134,
+    PROFILE_MFC_DEPTH_HIGH           = 135,
+    PROFILE_MULTIVIEW_DEPTH_HIGH     = 138,
+    PROFILE_ENHANCED_MULTIVIEW_DEPTH = 139,
 };
+
+/* scaling lists, in zig-zag order as in the bitstream.
+ * [0..2] intra Y/Cb/Cr 4x4, [3..5] inter Y/Cb/Cr 4x4, 8x8: [0] intra Y, [1] inter Y */
+typedef struct ScalingLists {
+    int16_t list4x4[6][16];
+    int16_t list8x8[2][64];
+} ScalingLists;
 
 enum MMCO_values {
     MMCO_END_LOOP                   = 0,
