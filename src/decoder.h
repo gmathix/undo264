@@ -89,17 +89,8 @@ typedef struct Undo264Context {
 
 
 
-    /* scaling lists */
-
-    bool seqScalingMatrixPresent;
-    bool useDefaultList4x4[6];
-    bool useDefaultList8x8[2];
-
-    int16_t seqScalingList4x4[6][16];
-    int16_t seqScalingList8x8[2][64];
-
-    int16_t scalingList4x4[6][16];
-    int16_t scalingList8x8[2][64];
+    /* dequantization tables of the (SPS, PPS) pair of the current slice, see ps_activate_scaling().
+     * The scaling lists themselves live in the SPS / PPS */
 
     int16_t (*levelScale4x4) [52][4][4];
     int16_t (*levelScale8x8) [52][8][8];

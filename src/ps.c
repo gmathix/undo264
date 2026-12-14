@@ -26,19 +26,40 @@
 
 
 
-/* 7.3.2.1.1 */
-int decode_sps(Undo264Context *ctx) {
-    #ifdef SLICES_LOG
-        printf("READING SPS\n");
-    #endif
+static bool profile_has_chroma_format_info(int profile_idc) {
+    switch (profile_idc) {
+        case PROFILE_HIGH:
+        case PROFILE_HIGH_10:
+        case PROFILE_HIGH_422:
+        case PROFILE_HIGH_PRED_444:
+        case PROFILE_CAVLC_444:
+        case PROFILE_SCALABLE_BASELINE:
+        case PROFILE_SCALABLE_HIGH:
+        case PROFILE_MULTIVIEW_HIGH:
+        case PROFILE_STEREO_HIGH:
+        case PROFILE_MFC_HIGH:
+        case PROFILE_MFC_DEPTH_HIGH:
+        case PROFILE_MULTIVIEW_DEPTH_HIGH:
+        case PROFILE_ENHANCED_MULTIVIEW_DEPTH:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* the profiles undo264 decodes the non-base views of */
+static bool profile_is_supported_mvc(int profile_idc) {
+    return profile_idc == PROFILE_MULTIVIEW_HIGH || profile_idc == PROFILE_STEREO_HIGH;
+}
 
 
+#define SPS_PARSED   0
+#define SPS_IGNORED  1  // valid but out of scope subset SPS: nothing was kept, the caller frees it
+
+/* seq_parameter_set_data(), 7.3.2.1.1, shared by SPS (subset = false) and subset SPS (subset = true). */
+static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     BitReader *br = ctx->br;
     ParamSets *ps = ctx->ps;
-
-
-    SPS *sps = calloc_check(1, sizeof(SPS), ctx);
-
 
     int profile_idc = read_u(br, 8);
 
@@ -56,38 +77,41 @@ int decode_sps(Undo264Context *ctx) {
 
     sps->sps_id = read_ue(br);
     if (sps->sps_id >= MAX_SPS_COUNT) {
+        unsigned bad_id = sps->sps_id;
+        free(sps); // not installed anywhere yet, and DEC_FAIL does not return. (same address for a SubsetSPS)
         DEC_FAIL(ctx, UNDO_ERR_BITSTREAM,
-            "sps_id %u out of range, max is %d", sps->sps_id, MAX_SPS_COUNT);
-        return 1;
+            "sps_id %u out of range, max is %d", bad_id, MAX_SPS_COUNT);
+        return SPS_PARSED;
     }
 
-    free(ps->sps_list[sps->sps_id]);
-    ps->sps_list[sps->sps_id] = sps;
-    ps->sps = sps;
+    if (subset) {
+        /* The base view of an MVC stream decodes without them: ignore what is out of scope instead of failing */
+        if (!profile_is_supported_mvc(profile_idc)) {
+            #ifdef SLICES_LOG
+                printf("IGNORING SUBSET SPS of profile %d\n", profile_idc);
+            #endif
+            return SPS_IGNORED;
+        }
+        free(ps->subset_sps_list[sps->sps_id]);
+        ps->subset_sps_list[sps->sps_id] = (SubsetSPS *) sps;
+    } else {
+        free(ps->sps_list[sps->sps_id]);
+        ps->sps_list[sps->sps_id] = sps;
+        ps->sps = sps;
 
-
-    DEC_CHECK(ctx,
-        (profile_idc == PROFILE_BASELINE || profile_idc == PROFILE_MAIN ||
-         profile_idc == PROFILE_EXTENDED || profile_idc == PROFILE_HIGH),
-         UNDO_ERR_UNSUPPORTED,
-         "profile_idc %d (%s) is not supported", profile_idc, profile_to_string(profile_idc));
-
+        DEC_CHECK(ctx,
+            (profile_idc == PROFILE_BASELINE || profile_idc == PROFILE_MAIN ||
+             profile_idc == PROFILE_EXTENDED || profile_idc == PROFILE_HIGH),
+             UNDO_ERR_UNSUPPORTED,
+             "profile_idc %d (%s) is not supported", profile_idc, profile_to_string(profile_idc));
+    }
+    ps->generation++;
 
     sps->profile_idc = profile_idc;
 
+    scaling_lists_flat(&sps->scaling);
 
-    infer_flat_matrices(true, ctx);
-
-    if (sps->profile_idc == PROFILE_HIGH ||
-        sps->profile_idc == PROFILE_HIGH_10 ||
-        sps->profile_idc == PROFILE_HIGH_422 ||
-        sps->profile_idc == PROFILE_HIGH_PRED_444 ||
-        sps->profile_idc == PROFILE_CAVLC_444  ||
-        sps->profile_idc == 83  || // Scalable High Intra profile (SVC)
-        sps->profile_idc == 86  || // Stereo High profile (MVC)
-        sps->profile_idc == 118 || // Multiview Depth High profile (MVCD)
-        sps->profile_idc == 128)   // old High444 profile
-    {
+    if (profile_has_chroma_format_info(sps->profile_idc)) {
         sps->chroma_format_idc = read_ue(br);
         if (sps->chroma_format_idc == 3) {
             sps->separate_color_plane_flag = read_u(br, 1);
@@ -99,25 +123,18 @@ int decode_sps(Undo264Context *ctx) {
 
         sps->transform_bypass_flag = read_u(br, 1);
 
-        uint32_t scaling_matrix_present = read_u(br, 1);
-        ctx->seqScalingMatrixPresent = scaling_matrix_present;
-        if (scaling_matrix_present) {
+        sps->seq_scaling_matrix_present_flag = read_u(br, 1);
+        if (sps->seq_scaling_matrix_present_flag) {
             for (int i = 0; i < 8; i++) {
                 bool present = read_u(br, 1);
+                bool useDefault = false;
                 if (present) {
-                    if (i < 6) {
-                        parse_scaling_list(ctx->seqScalingList4x4[i], 16, &ctx->useDefaultList4x4[i], br);
-                        if (ctx->useDefaultList4x4[i]) {
-                            scaling_list_fallback(i, true, false, ctx);
-                        }
-                    } else {
-                        parse_scaling_list(ctx->seqScalingList8x8[i-6], 64, &ctx->useDefaultList8x8[i-6], br);
-                        if (ctx->useDefaultList8x8[i-6]) {
-                            scaling_list_fallback(i, false, false, ctx);
-                        }
-                    }
-                } else {
-                    scaling_list_fallback(i, i < 6, false, ctx);
+                    if (i < 6) parse_scaling_list(sps->scaling.list4x4[i],   16, &useDefault, br);
+                    else       parse_scaling_list(sps->scaling.list8x8[i-6], 64, &useDefault, br);
+                }
+                /* fall-back rule set A */
+                if (!present || useDefault) {
+                    scaling_list_fallback(i, useDefault, NULL, &sps->scaling);
                 }
             }
         }
@@ -128,9 +145,6 @@ int decode_sps(Undo264Context *ctx) {
         sps->bit_depth_chroma = 8;
     }
 
-    precompute_4x4_scales(ctx->seqScalingList4x4, ctx);
-    precompute_8x8_scales(ctx->seqScalingList8x8, ctx);
-
 
     sps->log2_max_frame_num_minus4 =read_ue(br);
     DEC_CHECK(ctx,
@@ -138,8 +152,6 @@ int decode_sps(Undo264Context *ctx) {
          (sps->log2_max_frame_num_minus4+4) <= MAX_LOG2_MAX_FRAME_NUM),
         UNDO_ERR_BITSTREAM,
         "log2_max_frame_num_minus4 out of range(0-12): %d\n", sps->log2_max_frame_num_minus4);
-
-    ctx->maxFrameNum = 1 << (sps->log2_max_frame_num_minus4 + 4);
 
     sps->poc_type = read_ue(br);
     if (sps->poc_type == 0) {
@@ -163,12 +175,10 @@ int decode_sps(Undo264Context *ctx) {
     }
 
 
-    
-
     sps->max_num_ref_frames = read_ue(br);
     sps->gaps_in_frame_num_allowed_flag = read_u(br, 1);
-    
-    
+
+
     sps->pic_width_in_mbs_minus1 = read_ue(br);
     sps->pic_height_in_map_units_minus1 = read_ue(br);
     sps->frame_mbs_only_flag = read_u(br, 1);
@@ -235,6 +245,115 @@ int decode_sps(Undo264Context *ctx) {
     sps->pic_width_samples_l        = sps->pic_width_in_mbs * 16 ;
     sps->pic_height_samples_l       = sps->pic_height_in_map_units * 16;
 
+    return SPS_PARSED;
+}
+
+
+/* 7.3.2.1.1 */
+int decode_sps(Undo264Context *ctx) {
+    #ifdef SLICES_LOG
+        printf("READING SPS\n");
+    #endif
+
+    SPS *sps = calloc_check(1, sizeof(SPS), ctx);
+
+    parse_sps_data(ctx, sps, false);
+
+    /* kept out of the shared parsing: only the base view's SPS drives these */
+    ctx->maxFrameNum = 1 << (sps->log2_max_frame_num_minus4 + 4);
+
+    return 0;
+}
+
+
+/* seq_parameter_set_mvc_extension(), G.7.3.2.1.4 */
+static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
+    BitReader *br = ctx->br;
+
+    unsigned num_views_minus1 = read_ue(br);
+    DEC_CHECK(ctx, num_views_minus1 <= 1023, UNDO_ERR_BITSTREAM,
+        "num_views_minus1 out of range (0-1023): %u", num_views_minus1);
+    DEC_CHECK(ctx, num_views_minus1 < MAX_MVC_VIEWS, UNDO_ERR_UNSUPPORTED,
+        "%u views, undo264 supports up to %d", num_views_minus1 + 1, MAX_MVC_VIEWS);
+    mvc->num_views = num_views_minus1 + 1;
+
+    for (unsigned i = 0; i < mvc->num_views; i++) {
+        unsigned view_id = read_ue(br);
+        DEC_CHECK(ctx, view_id <= 1023, UNDO_ERR_BITSTREAM, "view_id out of range (0-1023): %u", view_id);
+        mvc->view_id[i] = view_id;
+    }
+
+    /* the base view (i = 0) has no inter-view references: nothing is signaled for it.
+     * Anchor references of every view first, then non-anchor ones */
+    for (int anchor = 1; anchor >= 0; anchor--) {
+        for (unsigned i = 1; i < mvc->num_views; i++) {
+            for (int list = 0; list < 2; list++) {
+                unsigned num_refs = read_ue(br);
+                /* the bound is Min(15, num_views_minus1) */
+                DEC_CHECK(ctx, num_refs <= MAX_INTER_VIEW_REFS && num_refs <= num_views_minus1,
+                    UNDO_ERR_BITSTREAM, "num_%sanchor_refs_l%d[%u] out of range: %u",
+                    anchor ? "" : "non_", list, i, num_refs);
+
+                uint16_t *refs = anchor ? mvc->anchor_ref[i][list] : mvc->non_anchor_ref[i][list];
+                for (unsigned j = 0; j < num_refs; j++) {
+                    unsigned ref_view_id = read_ue(br);
+                    DEC_CHECK(ctx, ref_view_id <= 1023, UNDO_ERR_BITSTREAM,
+                        "inter-view reference view_id out of range (0-1023): %u", ref_view_id);
+                    refs[j] = ref_view_id;
+                }
+                if (anchor) mvc->num_anchor_refs[i][list]     = num_refs;
+                else        mvc->num_non_anchor_refs[i][list] = num_refs;
+            }
+        }
+    }
+
+    /* level values and the operation points they apply to: not needed to decode, parsed to validate them
+     * and stay aligned (the SPS ends right after) */
+    unsigned num_level_values_signalled_minus1 = read_ue(br);
+    DEC_CHECK(ctx, num_level_values_signalled_minus1 <= 63, UNDO_ERR_BITSTREAM,
+        "num_level_values_signalled_minus1 out of range (0-63): %u", num_level_values_signalled_minus1);
+    for (unsigned i = 0; i <= num_level_values_signalled_minus1; i++) {
+        read_u(br, 8); // level_idc[i]
+        unsigned num_applicable_ops_minus1 = read_ue(br);
+        DEC_CHECK(ctx, num_applicable_ops_minus1 <= 1023, UNDO_ERR_BITSTREAM,
+            "num_applicable_ops_minus1 out of range (0-1023): %u", num_applicable_ops_minus1);
+        for (unsigned j = 0; j <= num_applicable_ops_minus1; j++) {
+            read_u(br, 3); // applicable_op_temporal_id
+            unsigned num_target_views_minus1 = read_ue(br);
+            DEC_CHECK(ctx, num_target_views_minus1 <= 1023, UNDO_ERR_BITSTREAM,
+                "applicable_op_num_target_views_minus1 out of range (0-1023): %u", num_target_views_minus1);
+            for (unsigned k = 0; k <= num_target_views_minus1; k++) {
+                read_ue(br); // applicable_op_target_view_id
+            }
+            read_ue(br);     // applicable_op_num_views_minus1
+        }
+    }
+}
+
+
+/* 7.3.2.1.3 / G.7.3.2.1.3: subset_seq_parameter_set_rbsp() */
+int decode_subset_sps(Undo264Context *ctx) {
+    #ifdef SLICES_LOG
+        printf("READING SUBSET SPS\n");
+    #endif
+
+    BitReader *br = ctx->br;
+
+    SubsetSPS *ssps = calloc_check(1, sizeof(SubsetSPS), ctx);
+
+    if (parse_sps_data(ctx, &ssps->sps, true) == SPS_IGNORED) {
+        free(ssps);
+        return 0;
+    }
+
+    /* only reached for the profiles of profile_is_supported_mvc(), the others have a different extension */
+    unsigned bit_equal_to_one = read_u(br, 1);
+    DEC_CHECK(ctx, bit_equal_to_one == 1, UNDO_ERR_BITSTREAM,
+        "bit_equal_to_one is 0 in subset SPS, the SPS data was probably misparsed");
+
+    parse_sps_mvc_extension(ctx, &ssps->mvc);
+
+    /* mvc_vui_parameters_present_flag and additional_extension2_flag follow, nothing to keep from them */
 
     return 0;
 }
@@ -249,21 +368,24 @@ int decode_pps(Undo264Context *ctx) {
     BitReader *br = ctx->br;
     ParamSets *ps = ctx->ps;
 
-    PPS *pps = calloc_check(1, sizeof(PPS), ctx);
-
-
-    pps->pps_id = read_ue(br);
-    if (pps->pps_id > MAX_PPS_COUNT) {
-        DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "pps id out of range 0-%d: %d\n", MAX_PPS_COUNT, pps->pps_id);
+    unsigned pps_id = read_ue(br);
+    if (pps_id >= MAX_PPS_COUNT) {
+        DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "pps id out of range 0-%d: %u\n", MAX_PPS_COUNT - 1, pps_id);
     }
+
+    PPS *pps = calloc_check(1, sizeof(PPS), ctx);
+    pps->pps_id = pps_id;
 
     free(ps->pps_list[pps->pps_id]);
     ps->pps_list[pps->pps_id] = pps;
     ps->pps = pps;
+    ps->generation++;
 
 
+    /* the PPS refers to a SPS or to a subset SPS depending on the slices that use it (see SubsetSPS),
+     * so it is valid if either exists */
     pps->sps_id = read_ue(br);
-    DEC_CHECK(ctx, (pps->sps_id < MAX_SPS_COUNT && ps->sps_list[pps->sps_id]),
+    DEC_CHECK(ctx, (pps->sps_id < MAX_SPS_COUNT && (ps->sps_list[pps->sps_id] || ps->subset_sps_list[pps->sps_id])),
         UNDO_ERR_BITSTREAM, "invalid sps referenced : %d\n", pps->sps_id);
 
     pps->cabac_flag = read_u(br, 1);
@@ -288,33 +410,17 @@ int decode_pps(Undo264Context *ctx) {
     pps->redundant_pic_cnt_present_flag            = read_u(br, 1);
 
 
-    for (int i = 0; i < 6; i++) {
-        memcpy(ctx->scalingList4x4[i], ctx->seqScalingList4x4[i], 16 * sizeof(int16_t));
-    }
-    for (int i = 0; i < 2; i++) {
-        memcpy(ctx->scalingList8x8[i], ctx->seqScalingList8x8[i], 64 * sizeof(int16_t));
-    }
-
     if (more_rbsp_data(br)) {
         pps->transform_8x8_mode_flag = read_u(br, 1);
-        bool pic_scaling_matrix_present = read_u(br, 1);
-        if (pic_scaling_matrix_present) {
+        pps->pic_scaling_matrix_present_flag = read_u(br, 1);
+        if (pps->pic_scaling_matrix_present_flag) {
+            /* 4:4:4 would have 6 lists of 8x8 instead of 2, not supported */
             for (int i = 0; i < 6 + 2*pps->transform_8x8_mode_flag; i++) {
                 bool present = read_u(br, 1);
+                pps->pic_scaling_list_present_flag[i] = present;
                 if (present) {
-                    if (i < 6) {
-                        parse_scaling_list(ctx->scalingList4x4[i], 16, &ctx->useDefaultList4x4[i], br);
-                        if (ctx->useDefaultList4x4[i]) {
-                            scaling_list_fallback(i, true, true, ctx);
-                        }
-                    } else {
-                        parse_scaling_list(ctx->scalingList8x8[i-6], 64, &ctx->useDefaultList8x8[i-6], br);
-                        if (ctx->useDefaultList8x8[i-6]) {
-                            scaling_list_fallback(i, false, true, ctx);
-                        }
-                    }
-                } else {
-                    scaling_list_fallback(i, i < 6, true, ctx);
+                    if (i < 6) parse_scaling_list(pps->pic_scaling_list.list4x4[i],   16, &pps->pic_scaling_list_use_default[i], br);
+                    else       parse_scaling_list(pps->pic_scaling_list.list8x8[i-6], 64, &pps->pic_scaling_list_use_default[i], br);
                 }
             }
 
@@ -323,9 +429,6 @@ int decode_pps(Undo264Context *ctx) {
     } else {
         pps->second_chroma_qp_index_offset = pps->chroma_qp_index_offset;
     }
-
-    precompute_4x4_scales(ctx->scalingList4x4, ctx);
-    precompute_8x8_scales(ctx->scalingList8x8, ctx);
 
 
     /* derive */
@@ -336,6 +439,96 @@ int decode_pps(Undo264Context *ctx) {
     pps->pic_init_qs                   = pps->pic_init_qs_minus26 + 26;
 
     return 0;
+}
+
+
+/* Scaling lists used to decode with this SPS and PPS (7.4.2.2).
+ * The PPS only holds what it signals: lists it does not signal come from the SPS, or from the Default lists,
+ * so which ones they are depends on the SPS used with the PPS (the SPS for base view slices, the subset SPS
+ * for non-base view ones) and can only be told once a slice picks both. */
+void ps_resolve_scaling(const SPS *sps, const PPS *pps, ScalingLists *out) {
+    *out = sps->scaling;
+    if (!pps->pic_scaling_matrix_present_flag) return;
+
+    /* fall-back rule set B if the SPS has lists, A otherwise */
+    const ScalingLists *seq = sps->seq_scaling_matrix_present_flag ? &sps->scaling : NULL;
+
+    /* lists 6 and 7 stay the SPS ones if transform_8x8_mode_flag is 0: not used then anyway */
+    for (int i = 0; i < 6 + 2*pps->transform_8x8_mode_flag; i++) {
+        bool present    = pps->pic_scaling_list_present_flag[i];
+        bool useDefault = present && pps->pic_scaling_list_use_default[i];
+
+        if (present && !useDefault) {
+            if (i < 6) memcpy(out->list4x4[i],   pps->pic_scaling_list.list4x4[i],   16 * sizeof(int16_t));
+            else       memcpy(out->list8x8[i-6], pps->pic_scaling_list.list8x8[i-6], 64 * sizeof(int16_t));
+        } else {
+            scaling_list_fallback(i, useDefault, seq, out);
+        }
+    }
+}
+
+
+void ps_activate_scaling(Undo264Context *ctx, const SPS *sps, const PPS *pps) {
+    ParamSets *ps = ctx->ps;
+
+    if (ps->scaling_sps == sps && ps->scaling_pps == pps && ps->scaling_generation == ps->generation)
+        return;
+
+    ScalingLists lists;
+    ps_resolve_scaling(sps, pps, &lists);
+    precompute_4x4_scales(lists.list4x4, ctx);
+    precompute_8x8_scales(lists.list8x8, ctx);
+
+    ps->scaling_sps        = sps;
+    ps->scaling_pps        = pps;
+    ps->scaling_generation = ps->generation;
+}
+
+
+void ps_uninit(ParamSets *ps) {
+    for (int i = 0; i < MAX_SPS_COUNT; i++) {
+        SPS *sps = ps->sps_list[i];
+        if (sps) {
+            if (sps->poc_type == 1) free(sps->offset_for_ref_frame);
+            free(sps);
+        }
+        SubsetSPS *ssps = ps->subset_sps_list[i];
+        if (ssps) {
+            if (ssps->sps.poc_type == 1) free(ssps->sps.offset_for_ref_frame);
+            free(ssps);
+        }
+        ps->sps_list[i] = NULL;
+        ps->subset_sps_list[i] = NULL;
+    }
+    for (int i = 0; i < MAX_PPS_COUNT; i++) {
+        free(ps->pps_list[i]);
+        ps->pps_list[i] = NULL;
+    }
+    ps->sps = NULL;
+    ps->pps = NULL;
+}
+
+
+/* E.1.2: hrd_parameters(). Nothing is kept: it has to be read for what comes after it in the VUI to be
+ * parsed correctly (the bitstream restriction fields, and in a subset SPS the whole MVC extension) */
+static void decode_hrd_parameters(Undo264Context *ctx) {
+    BitReader *br = ctx->br;
+
+    unsigned cpb_cnt_minus1 = read_ue(br);
+    DEC_CHECK(ctx, cpb_cnt_minus1 <= 31, UNDO_ERR_BITSTREAM,
+        "cpb_cnt_minus1 out of range (0-31): %u", cpb_cnt_minus1);
+
+    read_u(br, 4); // bit_rate_scale
+    read_u(br, 4); // cpb_size_scale
+    for (unsigned i = 0; i <= cpb_cnt_minus1; i++) {
+        read_ue(br); // bit_rate_value_minus1[i]
+        read_ue(br); // cpb_size_value_minus1[i]
+        read_u(br, 1); // cbr_flag[i]
+    }
+    read_u(br, 5); // initial_cpb_removal_delay_length_minus1
+    read_u(br, 5); // cpb_removal_delay_length_minus1
+    read_u(br, 5); // dpb_output_delay_length_minus1
+    read_u(br, 5); // time_offset_length
 }
 
 
@@ -386,17 +579,17 @@ int decode_vui (SPS *sps, Undo264Context *ctx) {
 
     vui->nal_hrd_parameters_present_flag = read_u(br, 1);
     if (vui->nal_hrd_parameters_present_flag) {
-        /* hrd_parameters() */
+        decode_hrd_parameters(ctx);
     }
 
 
-    int vcl_hrd_parameters_present_flag = read_u(br, 1);
-    if (vcl_hrd_parameters_present_flag) {
-        /* hrd_parameters() */
+    vui->vcl_hrd_parameters_present_flag = read_u(br, 1);
+    if (vui->vcl_hrd_parameters_present_flag) {
+        decode_hrd_parameters(ctx);
     }
 
 
-    if (vui->nal_hrd_parameters_present_flag || vcl_hrd_parameters_present_flag) {
+    if (vui->nal_hrd_parameters_present_flag || vui->vcl_hrd_parameters_present_flag) {
         vui->low_delay_hrd_flag = read_u(br, 1);
     }
 

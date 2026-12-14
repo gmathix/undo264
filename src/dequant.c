@@ -125,56 +125,31 @@ void parse_scaling_list(int16_t *scaling_list, int size, bool *useDefault, BitRe
     }
 }
 
-void scaling_list_fallback(int index, bool is4x4, bool isPPS, const Undo264Context *ctx) {
-    bool useDefault = is4x4 ? ctx->useDefaultList4x4[index] : ctx->useDefaultList8x8[index-6];
-    bool fallbackB = isPPS && ctx->seqScalingMatrixPresent;
-
-    int16_t (*scalingList4x4)[16] = (int16_t(*)[16])(isPPS ? ctx->scalingList4x4 : ctx->seqScalingList4x4);
-    int16_t (*scalingList8x8)[64] = (int16_t(*)[64])(isPPS ? ctx->scalingList8x8 : ctx->seqScalingList8x8);
-
-    if (index == 0) {
-        if (useDefault
-            || !fallbackB) memcpy(scalingList4x4[0], default_4x4_intra, 16 * sizeof(int16_t));
-        else               memcpy(scalingList4x4[0], ctx->seqScalingList4x4[0], 16 * sizeof(int16_t));
-    } else if (index == 1) {
-        if (useDefault)    memcpy(scalingList4x4[1], default_4x4_intra, 16 * sizeof(int16_t));
-        else               memcpy(scalingList4x4[1], scalingList4x4[0], 16 * sizeof(int16_t));
-    } else if (index == 2) {
-        if (useDefault)    memcpy(scalingList4x4[2], default_4x4_intra, 16 * sizeof(int16_t));
-        else               memcpy(scalingList4x4[2], scalingList4x4[1], 16 * sizeof(int16_t));
-    } else if (index == 3) {
-        if (useDefault
-            || !fallbackB) memcpy(scalingList4x4[3], default_4x4_inter, 16 * sizeof(int16_t));
-        else               memcpy(scalingList4x4[3], ctx->seqScalingList4x4[3], 16 * sizeof(int16_t));
-    } else if (index == 4) {
-        if (useDefault)    memcpy(scalingList4x4[4], default_4x4_inter, 16 * sizeof(int16_t));
-        else               memcpy(scalingList4x4[4], scalingList4x4[3], 16 * sizeof(int16_t));
-    } else if (index == 5) {
-        if (useDefault)    memcpy(scalingList4x4[5], default_4x4_inter, 16 * sizeof(int16_t));
-        else               memcpy(scalingList4x4[5], scalingList4x4[4], 16 * sizeof(int16_t));
-    } else if (index == 6) {
-        if (useDefault
-            || !fallbackB) memcpy(scalingList8x8[0], default_8x8_intra, 64 * sizeof(int16_t));
-        else               memcpy(scalingList8x8[0], ctx->seqScalingList8x8[0], 64 * sizeof(int16_t));
-    } else if (index == 7) {
-        if (useDefault
-            || !fallbackB) memcpy(scalingList8x8[1], default_8x8_inter, 64 * sizeof(int16_t));
-        else               memcpy(scalingList8x8[1], ctx->seqScalingList8x8[1], 64 * sizeof(int16_t));
+void scaling_list_fallback(int index, bool useDefault, const ScalingLists *seq, ScalingLists *cur) {
+    if (index < 6) {
+        const int16_t *dflt = index < 3 ? default_4x4_intra : default_4x4_inter;
+        const int16_t *src;
+        if (useDefault)                     src = dflt;
+        else if (index == 0 || index == 3)  src = seq ? seq->list4x4[index] : dflt;
+        else                                src = cur->list4x4[index - 1];
+        memcpy(cur->list4x4[index], src, 16 * sizeof(int16_t));
+    } else {
+        int n = index - 6;
+        const int16_t *dflt = n == 0 ? default_8x8_intra : default_8x8_inter;
+        const int16_t *src = (useDefault || !seq) ? dflt : seq->list8x8[n];
+        memcpy(cur->list8x8[n], src, 64 * sizeof(int16_t));
     }
 }
 
-void infer_flat_matrices(bool seq, const Undo264Context *ctx) {
-    int16_t (*scalingList4x4)[16] = (int16_t(*)[16])(seq ? ctx->seqScalingList4x4 : ctx->scalingList4x4);
-    int16_t (*scalingList8x8)[64] = (int16_t(*)[64])(seq ? ctx->seqScalingList8x8 : ctx->scalingList8x8);
 
+void scaling_lists_flat(ScalingLists *lists) {
     for (int i = 0; i < 6; i++) {
-        memcpy(scalingList4x4[i], flat_4x4_16, 16 * sizeof(int16_t));
+        memcpy(lists->list4x4[i], flat_4x4_16, 16 * sizeof(int16_t));
     }
     for (int i = 0; i < 2; i++) {
-        memcpy(scalingList8x8[i], flat_8x8_16, 64 * sizeof(int16_t));
+        memcpy(lists->list8x8[i], flat_8x8_16, 64 * sizeof(int16_t));
     }
 }
-
 
 
 static always_inline void inverse_matrix_scan(

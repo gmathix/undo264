@@ -203,6 +203,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
 
     sh->pps = pps;
     sh->sps = sps;
+    ps_activate_scaling(ctx, sps, pps);
     sh->idr_pic_flag = nal_unit->type == NAL_CODED_SLICE_OF_IDR_PICTURE;
 
 

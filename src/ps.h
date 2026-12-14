@@ -16,6 +16,11 @@
 #define MAX_SPS_COUNT     32
 #define MAX_PPS_COUNT     256
 
+/* MVC limits of undo264. The syntax allows up to 1024 views, but a stream with more views than that
+ * is rejected as unsupported (a decoder can only decode the views that its DPB can hold anyway) */
+#define MAX_MVC_VIEWS       32
+#define MAX_INTER_VIEW_REFS 15  // num_{non_}anchor_refs_lX[i] <= Min(15, num_views_minus1)
+
 
 
 typedef struct VUI {
@@ -39,6 +44,7 @@ typedef struct VUI {
     int timing_info_present_flag;
     int fixed_frame_rate_flag;
     int nal_hrd_parameters_present_flag;
+    int vcl_hrd_parameters_present_flag;
     int low_delay_hrd_flag;
     int pic_struct_present_flag;
     int bitstream_restriction_flag;
@@ -90,6 +96,10 @@ typedef struct SPS {
     int  separate_color_plane_flag;
     int  transform_bypass_flag;
 
+    /* sequence-level scaling lists, resolved: Flat when seq_scaling_matrix_present_flag is 0 */
+    bool         seq_scaling_matrix_present_flag;
+    ScalingLists scaling;
+
     int8_t constraint_set0_flag;
     int8_t constraint_set1_flag;
     int8_t constraint_set2_flag;
@@ -110,6 +120,35 @@ typedef struct SPS {
     unsigned pic_height_samples_l;
 
 } SPS ;
+
+
+/* seq_parameter_set_mvc_extension(), G.7.3.2.1.4 (H.7.3.2.1.4 in editions up to 2021)
+ *
+ * "view_id" values are view ids, the index i in the arrays below is the view order index (ViewIdx) of a view,
+ * its position in view_id[]. View 0 is the base view, it has no inter-view references. */
+typedef struct SPSMvcExt {
+    unsigned num_views;                                // num_views_minus1 + 1
+    uint16_t view_id[MAX_MVC_VIEWS];
+
+    /* inter-view references of the view with view order index i, for list X (0 or 1):
+     * used by anchor view components (anchor_pic_flag = 1) / by non-anchor ones */
+    uint8_t  num_anchor_refs    [MAX_MVC_VIEWS][2];
+    uint8_t  num_non_anchor_refs[MAX_MVC_VIEWS][2];
+    uint16_t anchor_ref    [MAX_MVC_VIEWS][2][MAX_INTER_VIEW_REFS];  // view_id of the references
+    uint16_t non_anchor_ref[MAX_MVC_VIEWS][2][MAX_INTER_VIEW_REFS];
+
+    /* NOT stored: level values / operation points (parsed and checked, but not used by the decoding process)
+     * and mvc_vui_parameters_extension() (not even parsed, nothing follows it that is needed) */
+} SPSMvcExt;
+
+/* subset_seq_parameter_set_rbsp(), NAL unit type 15: a seq_parameter_set_data() with the same syntax as
+ * a SPS, followed by the MVC extension. It is used to decode the non-base views, and lives in its own
+ * id space: a PPS refers to a SPS when it is used by a base view slice, to a subset SPS when it is used
+ * by a coded slice extension (NAL unit type 20) */
+typedef struct SubsetSPS {
+    SPS       sps;   // must stay the first member: a SubsetSPS * can be used as a SPS *
+    SPSMvcExt mvc;
+} SubsetSPS;
 
 
 typedef struct PPS {
@@ -135,6 +174,13 @@ typedef struct PPS {
     int  weighted_bipred_idc;
 
 
+    /* pic-level scaling lists as parsed. They can not be resolved here because the fall-back rules depend
+     * on the SPS that the PPS ends up being used with, see ps_resolve_scaling() */
+    bool         pic_scaling_matrix_present_flag;
+    bool         pic_scaling_list_present_flag[8];
+    bool         pic_scaling_list_use_default[8];
+    ScalingLists pic_scaling_list;   // only the lists flagged as present are meaningful
+
     // DERIVED
     unsigned num_ref_idx_l0_default_active;
     unsigned num_ref_idx_l1_default_active;
@@ -146,20 +192,46 @@ typedef struct PPS {
 
 
 typedef struct ParamSets {
-    SPS *sps_list[MAX_SPS_COUNT];
-    PPS *pps_list[MAX_PPS_COUNT];
+    SPS       *sps_list[MAX_SPS_COUNT];
+    SubsetSPS *subset_sps_list[MAX_SPS_COUNT];   // separate id space from sps_list
+    PPS       *pps_list[MAX_PPS_COUNT];            // shared by both, see SubsetSPS
 
     /* currently active sps and pps */
     SPS *sps;
     PPS *pps;
+
+    /* incremented each time a parameter set is parsed. Parameter sets are replaced by freeing the old struct
+     * and allocating a new one, so a pointer can not tell if what it points to changed */
+    uint32_t generation;
+
+    /* what ctx->levelScale* currently holds, see ps_activate_scaling() */
+    const SPS *scaling_sps;
+    const PPS *scaling_pps;
+    uint32_t   scaling_generation;
 
 } ParamSets ;
 
 
 int  get_profile (ParamSets *ps);
 int  decode_sps  (Undo264Context *ctx);
+int  decode_subset_sps(Undo264Context *ctx);
 int  decode_pps  (Undo264Context *ctx);
 int  decode_vui (SPS *sps, Undo264Context *ctx);
+
+/* the SPS a PPS refers to, for a slice of NAL unit type 20 (non_base_view = true) or of any other type.
+ * NULL if there is none */
+static inline const SPS *ps_get_sps(const ParamSets *ps, const PPS *pps, bool non_base_view) {
+    if (pps->sps_id >= MAX_SPS_COUNT) return NULL;
+    return non_base_view ? (ps->subset_sps_list[pps->sps_id] ? &ps->subset_sps_list[pps->sps_id]->sps : NULL)
+                         : ps->sps_list[pps->sps_id];
+}
+
+/* resolves the scaling lists that a slice using this SPS and PPS decodes with (7.4.2.2, Table 7-2) */
+void ps_resolve_scaling(const SPS *sps, const PPS *pps, ScalingLists *out);
+
+/* makes ctx->levelScale* match the SPS and PPS of the slice being decoded; has to be called by each slice
+ * header, as slices of a picture, and of different views, can use different parameter sets */
+void ps_activate_scaling(Undo264Context *ctx, const SPS *sps, const PPS *pps);
 
 void ps_uninit   (ParamSets *ps);
 
