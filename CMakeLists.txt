@@ -316,6 +316,10 @@ if(BUILD_TOOLS)
     add_executable(nal_ext_test src/tests/nal_ext_test.c)
     target_link_libraries(nal_ext_test PRIVATE undo264_core)
     undo264_copy_mingw_runtime(nal_ext_test)
+
+    add_executable(ps_test src/tests/ps_test.c)
+    target_link_libraries(ps_test PRIVATE undo264_core)
+    undo264_copy_mingw_runtime(ps_test)
 endif()
 
 
