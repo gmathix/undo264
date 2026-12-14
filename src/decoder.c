@@ -274,10 +274,16 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
          * consumes them yet: ignoring them leaves the base view, which is a plain AVC stream, and that is what
          * the spec says a non-MVC decoder has to do (they must NOT go through the slice path:
          * a non-base view slice would be decoded and output as an extra base view picture).
-         * TODO MVC: prefix NAL (14), subset SPS (15), coded slice extension (20) */
+         * TODO MVC: prefix NAL (14), coded slice extension (20) */
         case NAL_PREFIX:
-        case NAL_SUBSET_SPS:
         case NAL_CODED_SLICE_EXTENSION:
+            return 0;
+
+        case NAL_SUBSET_SPS:
+            /* parsed and kept for the non-base views, but nothing uses it yet.
+             * It does not change the active SPS, and does not (re)initialize the DPB or the picture pool */
+            decode_subset_sps(ctx);
+            ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
             return 0;
 
         case NAL_UNSPECIFIED:
@@ -392,18 +398,7 @@ void decoder_free(Undo264Context *ctx) {
     free(ctx->dsp);
 
 
-    for (int i = 0; i < MAX_SPS_COUNT; i++) {
-        SPS *sps = ctx->ps->sps_list[i];
-        if (sps) {
-            if (sps->poc_type == 1) {
-                free(sps->offset_for_ref_frame);
-            }
-            free(ctx->ps->sps_list[i]);
-        }
-    }
-    for (int i = 0; i < MAX_PPS_COUNT; i++) {
-        if (ctx->ps->pps_list[i]) free(ctx->ps->pps_list[i]);
-    }
+    ps_uninit(ctx->ps);
     free(ctx->ps);
 
     free(ctx->levelScale4x4);
