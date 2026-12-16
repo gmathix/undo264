@@ -16,10 +16,6 @@
 #define MAX_SPS_COUNT     32
 #define MAX_PPS_COUNT     256
 
-/* MVC limits of undo264. The syntax allows up to 1024 views, but a stream with more views than that
- * is rejected as unsupported (a decoder can only decode the views that its DPB can hold anyway) */
-#define MAX_MVC_VIEWS       32
-#define MAX_INTER_VIEW_REFS 15  // num_{non_}anchor_refs_lX[i] <= Min(15, num_views_minus1)
 
 
 
@@ -220,7 +216,7 @@ int  decode_vui (SPS *sps, Undo264Context *ctx);
 
 /* the SPS a PPS refers to, for a slice of NAL unit type 20 (non_base_view = true) or of any other type.
  * NULL if there is none */
-static inline const SPS *ps_get_sps(const ParamSets *ps, const PPS *pps, bool non_base_view) {
+static inline SPS *ps_get_sps(const ParamSets *ps, const PPS *pps, bool non_base_view) {
     if (pps->sps_id >= MAX_SPS_COUNT) return NULL;
     return non_base_view ? (ps->subset_sps_list[pps->sps_id] ? &ps->subset_sps_list[pps->sps_id]->sps : NULL)
                          : ps->sps_list[pps->sps_id];
