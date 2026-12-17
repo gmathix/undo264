@@ -275,7 +275,9 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
         ctx->curr_pic->nal_ref_idc = nal_unit->ref_idc;
         ctx->curr_pic->pic_num = sh->frame_num;
         ctx->curr_pic->frame_num = sh->frame_num;
-        ctx->curr_pic->dec_idx = ctx->prf->total_frames;
+        /* the rank of the picture in the decoding order of its view, which the info dump uses to name it:
+         * it has to be the same whether the other views are decoded or not */
+        ctx->curr_pic->dec_idx = ctx->dpb->pictures_decoded++;
         derive_poc(ctx->dpb, ctx->curr_pic);
         ctx->curr_pic->non_existing = false;
     }

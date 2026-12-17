@@ -22,6 +22,7 @@ typedef struct DPB {
     int lists_size;
     int fullness;
     size_t pictures_dumped;
+    size_t pictures_decoded;  // pictures of this view that started decoding, the dec_idx of the next one
 
     Picture **slots;
     Picture *refs[2][1+MAX_NUM_REF_PICTURES+1]; // L0 and L1 ref lists

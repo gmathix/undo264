@@ -244,7 +244,9 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             read_curr_slice_header(nal_unit, ctx);
             SliceHeader *sh = ctx->curr_pic->sh;
 
-            if (ctx->cli_options->dump_info && ctx->dpb->view_idx == 0) { // TODO MVC: views in the info dump
+            /* the info dump, and the viewer that reads it, only know about the base view: the dump is the same
+             * whether the other views are decoded or not (see dec_idx). TODO MVC: the views in the info dump */
+            if (ctx->cli_options->dump_info && ctx->dpb->view_idx == 0) {
                 write_dpb_status_json(ctx->dpb, ctx->curr_pic->json_payload);
                 write_slice_header_json(sh, ctx->curr_pic->json_payload);
             }
