@@ -96,11 +96,14 @@ static int sortToRefList(DPB *dpb, bool descending, int list, int *idx,
     return nbAdded;
 }
 
-static Picture *findRefPic(DPB *dpb, PictureField fieldGetter, int fieldValue) {
+/* finds the picture of this DPB (that is, of this view) whose field is fieldValue among the pictures that
+ * 'criteria' accepts: PicNum identifies a short-term picture and LongTermPicNum a long-term one, and
+ * decode_pic_nums() gives both of them the same pic_num field, so the type has to be part of the search. */
+static Picture *findRefPic(DPB *dpb, PictureField fieldGetter, int fieldValue, RefTypeCriteria criteria) {
     for (int i = 0; i < dpb->slots_size; i++) {
         Picture *pic = dpb->slots[i];
         if (pic == NULL) continue;
-        if ((fieldGetter)(pic) == fieldValue && pic->dpb_status != UNUSED_REF) {
+        if ((fieldGetter)(pic) == fieldValue && (criteria)(pic)) {
             return pic;
         }
     }
@@ -366,7 +369,7 @@ static void pad_list_with_empty(DPB *dpb, Picture **list) {
 /** ==================== MMCOs (MEMORY CONTROL MANAGEMENT OPERATIONS) ==================== **/
 
 static void mark_st_pic_unused(DPB *dpb, int picNum) {
-    Picture *pic = findRefPic(dpb, returnPicNum, picNum);
+    Picture *pic = findRefPic(dpb, returnPicNum, picNum, shortTermCriteria);
     if (pic) {
         pic->dpb_status = UNUSED_REF;
     } else {
@@ -374,7 +377,7 @@ static void mark_st_pic_unused(DPB *dpb, int picNum) {
     }
 }
 static void mark_lt_pic_unused(DPB *dpb, int ltPicNum) {
-    Picture *pic = findRefPic(dpb, returnLTPicNum, ltPicNum);
+    Picture *pic = findRefPic(dpb, returnLTPicNum, ltPicNum, longTermCriteria);
     if (pic) {
         pic->dpb_status = UNUSED_REF;
     } else {
@@ -382,7 +385,7 @@ static void mark_lt_pic_unused(DPB *dpb, int ltPicNum) {
     }
 }
 static void assign_lt_idx_to_st_pic(DPB *dpb, int picNum, int lt_frame_idx) {
-    Picture *pic = findRefPic(dpb, returnPicNum, picNum);
+    Picture *pic = findRefPic(dpb, returnPicNum, picNum, shortTermCriteria);
     if (pic) {
         for (int i = 0; i < dpb->slots_size; i++) {
             Picture *pic = dpb->slots[i];
@@ -680,7 +683,11 @@ static void ref_pic_list_modif_st(Slice *slice, bool is_l0, int *refIdxLX, int m
         ? picNumLXNoWrap - maxFrameNum
         : picNumLXNoWrap;
 
-    Picture *refpic = findRefPic(dpb, returnPicNum, picNumLX);
+    Picture *refpic = findRefPic(dpb, returnPicNum, picNumLX, shortTermCriteria);
+    if (!refpic) {
+        printf("warning: a reference list modification points at a short-term picture that is not there, ignoring\n");
+        return;
+    }
     for (int cIdx = num_ref_frames_active; cIdx > *refIdxLX; cIdx--) {
         lX[1+cIdx] = lX[1+cIdx-1];
     }
@@ -701,7 +708,11 @@ static void ref_pic_list_modif_lt(Slice *slice, bool is_l0,  int *refIdxLX, int 
     int num_ref_idx_lX_active = (int)(is_l0 ? slice->sh->num_ref_idx_l0_active_minus1+1 : slice->sh->num_ref_idx_l1_active_minus1+1);
     Picture **lX = is_l0 ? dpb->refs[L0] : dpb->refs[L1];
 
-    Picture *refpic = findRefPic(dpb, returnLTPicNum, lt_pic_num);
+    Picture *refpic = findRefPic(dpb, returnLTPicNum, lt_pic_num, longTermCriteria);
+    if (!refpic) {
+        printf("warning: a reference list modification points at a long-term picture that is not there, ignoring\n");
+        return;
+    }
     for (int cIdx = num_ref_idx_lX_active; cIdx > *refIdxLX; cIdx--) {
         lX[1+cIdx] = lX[1+cIdx-1];
     }
@@ -846,6 +857,12 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
 
 
             Picture *nonExistingPic        = pic_pool_get(dpb->ctx->pool);
+            DEC_CHECK(dpb->ctx, nonExistingPic != NULL, UNDO_ERR_LIMIT,
+                "no free picture in the pool to fill a gap in frame_num");
+            /* a non-existing picture belongs to the view whose gap it fills: without it, the short-term
+             * pictures of a non-base view would be taken for inter-view references (see picNum()) */
+            nonExistingPic->view_idx       = dpb->view_idx;
+            nonExistingPic->view_id        = currPic->view_id;
             nonExistingPic->frame_num      = curr_frame_num;
             nonExistingPic->pic_num        = curr_frame_num;
             nonExistingPic->frame_num_wrap = curr_frame_num;
