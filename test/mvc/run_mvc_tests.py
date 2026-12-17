@@ -32,8 +32,8 @@ def decode_reference(path):
 
 # --------------------------------------------------------------------------- scenarios
 
-def copy_p(plan):  return ('copy', {'kind': 'P', 'plan': plan})
-def copy_b(plan):  return ('copy', {'kind': 'B', 'plan': plan})
+def copy_p(plan, frame_num=None):  return ('copy', {'kind': 'P', 'plan': plan, 'frame_num': frame_num} if frame_num else {'kind': 'P', 'plan': plan})
+def copy_b(plan):                  return ('copy', {'kind': 'B', 'plan': plan})
 NOMODS = [None, None]
 
 SCENARIOS = {}
@@ -52,22 +52,22 @@ SCENARIOS['twin3'] = dict(
 # 0 here: what its view_id is without a prefix NAL unit (0, or view_id[0] of the subset SPS) is not something
 # to depend on, decoders differ and a stream with a prefix NAL unit does not have the question
 SCENARIOS['copy_p_noprefix'] = dict(
-    view_ids=[0, IDS[1]], prefix=False, views=['base', copy_p(lambda au: {'mods': [[(5, 0)], None]} if au else {})],
+    view_ids=[0, IDS[1]], prefix=False, views=['base', copy_p(lambda au, dpb: {'mods': [[(5, 0)], None]} if au else {})],
     anchor_refs={1: ([0], [])}, non_anchor_refs={1: ([0], [])})
 
 # P slices, inter-view reference put in front of the temporal ones with idc 5 (-1 + 1 = 0) / idc 4 (-1 - 1 = -2,
 # which wraps around to 0 with 2 inter-view references: it takes at least 2 for idc 4 to be usable from the start)
 SCENARIOS['copy_p_idc5'] = dict(
-    view_ids=IDS[:2], views=['base', copy_p(lambda au: {'mods': [[(5, 0)], None]} if au else {})],
+    view_ids=IDS[:2], views=['base', copy_p(lambda au, dpb: {'mods': [[(5, 0)], None]} if au else {})],
     anchor_refs={1: ([IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], [])})
 
 SCENARIOS['copy_p_idc4'] = dict(
-    view_ids=IDS, views=['base', ('twin', 0), copy_p(lambda au: {'mods': [[(4, 0)], None]} if au else {})],
+    view_ids=IDS, views=['base', ('twin', 0), copy_p(lambda au, dpb: {'mods': [[(4, 0)], None]} if au else {})],
     anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0], IDS[1]], [])}, non_anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0], IDS[1]], [])})
 
 # no modification, 2 active references: [temporal, inter-view]; ref_idx 1 is the inter-view one. This is only
 # true while the view has a single picture of its own (access unit 1): later on the list holds more temporal ones
-def plan_append(au):
+def plan_append(au, dpb):
     if au == 0: return {}
     if au == 1: return {'num_active': (2, 1), 'ref_idx': 1}
     return {'mods': [[(5, 0)], None]}
@@ -75,7 +75,7 @@ SCENARIOS['copy_p_append'] = dict(
     view_ids=IDS[:2], views=['base', copy_p(plan_append)],
     anchor_refs={1: ([IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], [])})
 
-def plan_order(au):
+def plan_order(au, dpb):
     # au 0: IDR, list = anchor refs in the order of the SPS. Others: modifications that walk the 2 inter-view refs
     # of non_anchor_ref_l0 = [3, 10] (view order indices 1, 0)
     table = [None, [(5, 0)], [(5, 1)], [(5, 0), (5, 0)], [(5, 0), (5, 1)], [(4, 0)], [(4, 0), (4, 0)], [(5, 1), (4, 0)]]
@@ -96,14 +96,20 @@ SCENARIOS['copy_p_anchor'] = dict(
     anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0], IDS[1]], [])},
     non_anchor_refs={1: ([IDS[0]], []), 2: ([IDS[1], IDS[0]], [])})
 
-# a view that is not an inter-view reference (inter_view_flag = 0) is skipped when the lists are built
+# a view that is not an inter-view reference (inter_view_flag = 0) is skipped when the lists are built, so the
+# first entry of the two inter-view references of view 2 is not the first one of its list (G.8.2.1 NOTE 1).
+# No modification here: idc 4/5 index the inter-view references of the subset SPS (G.8.2.2.3), where the skipped
+# view keeps its position, and pointing at it is what the spec forbids rather than something to check
+def plan_noref(au, dpb):
+    if au == 0: return {}                                 # IDR: the list is the inter-view references alone
+    return {'num_active': (2, 1), 'ref_idx': 1}           # [T:au-1, V:10]
 SCENARIOS['copy_p_noref'] = dict(
-    view_ids=IDS, views=['base', ('twin', 0), copy_p(lambda au: {'mods': [[(5, 0)], None]} if au else {})],
+    view_ids=IDS, views=['base', ('twin', 0), copy_p(plan_noref)],
     inter_view_flag={IDS[1]: 0},
     anchor_refs={1: ([IDS[0]], []), 2: ([IDS[1], IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], []), 2: ([IDS[1], IDS[0]], [])})
 
 # B slices predicted from list 1: [3] while list 0 has [10]. Modifications on both lists
-def plan_b(au):
+def plan_b(au, dpb):
     if au == 0: return {}
     return {'mods': [[(5, 0)], [(5, 0)]]}
 SCENARIOS['copy_b_l1'] = dict(
@@ -111,12 +117,81 @@ SCENARIOS['copy_b_l1'] = dict(
     anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0]], [IDS[1]])}, non_anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0]], [IDS[1]])})
 
 # B slices, list 1 with 2 inter-view refs [10, 3] and ref_idx 1 (3) with no modification at the IDR access unit
-def plan_b2(au):
+def plan_b2(au, dpb):
     if au == 0: return {'num_active': (1, 2), 'ref_idx': 1}
     return {'mods': [[(5, 0)], [(5, 0), (5, 1)]], 'num_active': (1, 2), 'ref_idx': 1}
 SCENARIOS['copy_b_two'] = dict(
     view_ids=IDS, views=['base', ('twin', 0), copy_b(plan_b2)],
     anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0]], [IDS[0], IDS[1]])}, non_anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0]], [IDS[0], IDS[1]])})
+
+# ---- decoded reference picture marking inside a non-base view (G.8.3) ----------------------------------------
+#
+# The marking of a view only applies to that view, so every one of these scenarios also checks that the base
+# view, which is decoded from the same stream, comes out untouched. Unless they say otherwise the slices read
+# the inter-view reference, which is the one entry of the list whose content is different at every access unit:
+# a picture of the view then holds the picture of the base view of its own access unit, and a slice that reads
+# a temporal entry instead says which picture of the view that entry is.
+
+def nref(dpb): return len(dpb.st) + len(dpb.lt)   # how many reference pictures the view has at this point
+
+# Sliding window marking: the view keeps its max_num_ref_frames most recent pictures and drops the one with the
+# smallest FrameNumWrap. Every access unit reads the entry right after the temporal ones, which says how many
+# of them there are, and a few of them read a temporal entry instead, which says in which order they are
+# (descending PicNum, 8.2.4.2.1). Both are wrong as soon as a picture is kept or dropped when it should not be.
+WINDOW_READS = {3: 0, 7: 1, 11: 2}
+def plan_window(au, dpb):
+    n = nref(dpb)
+    return {'num_active': (n + 1, 1), 'ref_idx': WINDOW_READS.get(au, n), 'mmcos': None}
+SCENARIOS['copy_p_window'] = dict(
+    view_ids=IDS[:2], views=['base', copy_p(plan_window)],
+    anchor_refs={1: ([IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], [])})
+
+# MMCOs: 1 (a short-term picture becomes unused), 3 (a short-term picture becomes long-term), 6 (the current
+# picture becomes long-term), 2 (a long-term picture becomes unused) and 4 (MaxLongTermFrameIdx drops one).
+# The long-term pictures are read through their LongTermPicNum (modification_of_pic_nums_idc 2) and through
+# their position in the initial list, which has them after the short-term ones by ascending LongTermFrameIdx.
+# An access unit with no entry below reads the inter-view reference, right after the temporal ones, which is
+# where it is only if the ones that the marking made unused are really gone.
+MMCO_PLAN = {
+    #  au: (the mmcos of the slice,  what it reads instead of the inter-view reference)
+    1:  ([(6, 0)],                   None),          # the picture of au 1 becomes long-term, LongTermFrameIdx 0
+    2:  (None,                       ('lt', 0)),     # read it where the initial list puts it, after the others
+    3:  ([(1, 2)],                   None),          # PicNum 3 - (2+1) = 0: the picture of au 0 becomes unused
+    5:  ([(1, 2), (3, 1, 1)],        None),          # PicNum 2 unused, then PicNum 3 becomes long-term, idx 1
+    6:  (None,                       ('ltnum', 1)),  # read the picture of au 3 through its LongTermPicNum
+    7:  ([(2, 0)],                   None),          # the long-term picture with idx 0 (au 1) becomes unused
+    8:  (None,                       ('ltnum', 1)),  # the one with idx 1 (au 3) is still there
+    9:  ([(4, 1)],                   None),          # MaxLongTermFrameIdx = 0: au 3 (idx 1) becomes unused
+}
+def plan_mmco(au, dpb):
+    mmcos, read = MMCO_PLAN.get(au, (None, None))
+    n = nref(dpb)
+    plan = {'num_active': (n + 1, 1), 'ref_idx': n, 'mmcos': mmcos}   # by default the inter-view reference
+    if read is None: return plan
+    kind, val = read
+    if kind == 'lt':      plan['ref_idx'] = len(dpb.st) + val   # the long-term entries come after the others
+    elif kind == 'ltnum': plan.update(mods=[[(2, val)], None], ref_idx=0, num_active=(2, 1))
+    return plan
+SCENARIOS['copy_p_mmco'] = dict(
+    view_ids=IDS[:2], views=['base', copy_p(plan_mmco)],
+    anchor_refs={1: ([IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], [])})
+
+# a gap in the frame_num of a non-base view: the view fills it with "non-existing" pictures, which are
+# short-term references of that view and take a position in its lists until the sliding window drops them
+GAP_AU, GAP = 4, 3     # the frame_num of the view jumps by GAP at access unit GAP_AU
+def gap_frame_num(au): return au + GAP - 1 if au >= GAP_AU else au
+def plan_gap(au, dpb):
+    n = nref(dpb)                                        # the pictures that fill the gap are among them
+    return {'num_active': (n + 1, 1), 'ref_idx': n}      # the inter-view reference, after all of them
+SCENARIOS['copy_p_gap'] = dict(
+    view_ids=IDS[:2], views=['base', copy_p(plan_gap, gap_frame_num)], gaps_in_frame_num=True,
+    anchor_refs={1: ([IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], [])})
+
+# the same marking, with a view in between that is a stream of its own: the two non-base views keep their
+# own DPB, their own frame_num and their own long-term indices
+SCENARIOS['copy_p_mmco3'] = dict(
+    view_ids=IDS, views=['base', ('twin', 0), copy_p(plan_mmco)],
+    anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0]], [])}, non_anchor_refs={1: ([IDS[0]], []), 2: ([IDS[0]], [])})
 
 # --------------------------------------------------------------------------- expectations
 
@@ -134,8 +209,26 @@ def expected_views(sc, info, streams):
         if kind[0] == 'twin': return ('s', kind[1] + 1, au)
         e = log[(v, au)]['entry']
         assert e is not None, f'view {v} au {au}: the model has no picture where the slice looks'
-        typ, ref = e.split(':')
-        return content(vid_to_idx[int(ref)], au) if typ == 'V' else content(v, int(ref))
+        return entry_content(v, au, e)
+
+    def entry_content(v, au, name):
+        typ, ref = name.split(':')
+        if typ == 'V': return content(vid_to_idx[int(ref)], au)
+        # a picture that fills a gap in frame_num holds nothing: a slice must never read one
+        if typ == 'X': return ('nonexisting', v, int(ref))
+        return content(v, int(ref))
+
+    # a scenario says something only if the entry that a slice reads holds a picture that no other entry of
+    # the same list holds: otherwise reading the entry next to it would go unnoticed
+    for e in info['copy_log']:
+        read = e['entry']
+        assert not read.startswith('X:'), \
+            f"scenario error: view {e['view']} au {e['au']} reads {read}, a picture that fills a gap in frame_num"
+        for other in e['entries']:
+            if other is None or other == read: continue
+            assert entry_content(e['view'], e['au'], other) != entry_content(e['view'], e['au'], read), \
+                (f"scenario error: view {e['view']} au {e['au']} reads {read} of {e['entries']}, which holds the "
+                 f"same picture as {other}: the test would not see the decoder read the wrong entry")
 
     out = []
     for v in range(len(sc['views'])):
@@ -210,4 +303,5 @@ def main():
     if not a.keep: shutil.rmtree(tmp)
     sys.exit(1 if failed else 0)
 
-main()
+if __name__ == '__main__':
+    main()

@@ -10,11 +10,12 @@ Two kinds of non-base views:
     Expected output of the view: the ffmpeg decoding of the stream it was taken from.
 
   * "copy" views: slices written by hand, every macroblock being a skip (P) or an explicit 16x16 prediction with
-    zero motion (B) from the first entry of a reference list that points at another view through an inter-view
-    reference (list initialization and ref_pic_list_mvc_modification, idc 4 and 5). The deblocking filter is off, so
-    the decoded view is an exact copy of the view that the list entry designates: the output says which entry it was.
-    Expected output of the view: the expected output of the view that it copies, which depends on the list
-    construction rules of G.8.2.1 and G.8.2.2.3 as the model() function writes them down.
+    zero motion (B) from one entry of a reference list, which the deblocking filter being off makes an exact copy
+    of the picture that entry holds: the output of the view says which picture the entry was. The entry can be an
+    inter-view reference (list initialization and ref_pic_list_mvc_modification, idc 4 and 5) or one of the
+    pictures of the view itself, which says what its own DPB holds and in which order (idc 0, 1 and 2).
+    Expected output of the view: the expected output of the picture that it copies, which ViewDpb (the reference
+    picture marking of a view, G.8.3) and model_list() (G.8.2.1 and G.8.2.2) write down independently.
 
 The base view and all the "twin" views have to be encoded with the same x264 settings (same SPS and PPS), only
 the content may differ, as the views share parameter sets.
@@ -98,17 +99,22 @@ def parse_sps(rbsp):
     s['poc_type'] = r.ue()
     assert s['poc_type'] == 0, 'encode with B-frames so that x264 uses POC type 0'
     s['log2_max_poc_lsb'] = r.ue() + 4
-    s['max_refs'] = r.ue(); r.u(1)
+    s['max_refs'] = r.ue()
+    s['gaps_flag_bit'] = r.p           # position of gaps_in_frame_num_value_allowed_flag in the RBSP
+    r.u(1)
     s['w_mbs'] = r.ue() + 1; s['h_mbs'] = r.ue() + 1
     assert r.u(1) == 1
     s['num_mbs'] = s['w_mbs'] * s['h_mbs']
     return s
 
-def make_subset_sps(sps_rbsp, view_ids, anchor_refs, non_anchor_refs, level):
-    """sps_rbsp: RBSP of the SPS of the base view. anchor_refs[i] / non_anchor_refs[i] = ([l0 view_ids], [l1 view_ids])"""
+def make_subset_sps(sps_rbsp, view_ids, anchor_refs, non_anchor_refs, level, gaps_flag_bit=None):
+    """sps_rbsp: RBSP of the SPS of the base view. anchor_refs[i] / non_anchor_refs[i] = ([l0 view_ids], [l1 view_ids]).
+    gaps_flag_bit: position of gaps_in_frame_num_value_allowed_flag, to set it in the subset SPS (the non-base
+    views may then have gaps in their frame_num, which does not say anything about the base view)"""
     bits = ''.join(f'{x:08b}' for x in sps_rbsp).rstrip('0')[:-1]       # drop rbsp_stop_one_bit and alignment
     bits = f'{128:08b}' + bits[8:]                                       # profile_idc = Stereo High / Multiview High
     w = BitWriter(); w.bits = [int(c) for c in bits]
+    if gaps_flag_bit is not None: w.bits[gaps_flag_bit] = 1
     w.u(1, 1)                                                            # bit_equal_to_one
     w.ue(len(view_ids) - 1)
     for v in view_ids: w.ue(v)
@@ -144,9 +150,11 @@ def slice_poc_lsb(rbsp, sps, idr):
     if idr: r.ue()
     return r.u(sps['log2_max_poc_lsb'])
 
-def copy_slice(sps, pps_id, kind, idr, frame_num, poc_lsb, num_active, mods, ref_idx=0):
+def copy_slice(sps, pps_id, kind, idr, frame_num, poc_lsb, num_active, mods, ref_idx=0, mmcos=None):
     """kind 'P' or 'B'. mods = [mods_l0, mods_l1], each a list of (idc, value) or None
-    (value = abs_diff_view_idx_minus1 for idc 4/5, abs_diff_pic_num_minus1 for idc 0/1).
+    (value = abs_diff_view_idx_minus1 for idc 4/5, abs_diff_pic_num_minus1 for idc 0/1, long_term_pic_num for 2).
+    mmcos: None for sliding window marking, or the list of memory_management_control_operations of
+    dec_ref_pic_marking(), each a tuple (op, args...) as ViewDpb.store() takes them.
     Every macroblock predicts from RefPicList0[ref_idx] (P) / RefPicList1[ref_idx] (B) with a null motion vector."""
     w = BitWriter()
     w.ue(0).ue(5 if kind == 'P' else 6).ue(pps_id).u(sps['log2_max_frame_num'], frame_num)
@@ -162,8 +170,20 @@ def copy_slice(sps, pps_id, kind, idr, frame_num, poc_lsb, num_active, mods, ref
             w.u(1, 1)
             for idc, val in m: w.ue(idc).ue(val)
             w.ue(3)
-    if idr: w.u(1, 0).u(1, 0)                                  # dec_ref_pic_marking: IDR
-    else:   w.u(1, 0)                                          # sliding window
+    if idr:
+        w.u(1, 0).u(1, 0)                                      # dec_ref_pic_marking: IDR
+    elif not mmcos:
+        w.u(1, 0)                                              # adaptive_ref_pic_marking_mode_flag: sliding window
+    else:
+        w.u(1, 1)
+        for op in mmcos:                                       # 7.3.3.3, the arguments of each operation
+            w.ue(op[0])
+            if op[0] in (1, 3): w.ue(op[1])                    # difference_of_pic_nums_minus1
+            if op[0] == 2:      w.ue(op[1])                    # long_term_pic_num
+            if op[0] == 3:      w.ue(op[2])                    # long_term_frame_idx
+            if op[0] == 6:      w.ue(op[1])                    # long_term_frame_idx
+            if op[0] == 4:      w.ue(op[1])                    # max_long_term_frame_idx_plus1
+        w.ue(0)                                                # end of the operations
     w.se(0)                                                    # slice_qp_delta
     w.ue(1)                                                    # disable_deblocking_filter_idc
     n_act = num_active[0] if kind == 'P' else num_active[1]
@@ -181,32 +201,112 @@ def copy_slice(sps, pps_id, kind, idr, frame_num, poc_lsb, num_active, mods, ref
             w.ue(0)                                            # coded_block_pattern = 0 (inter)
     return w.trailing().bytes()
 
-# ----------------------------------------------------------------------------- the model of the list construction
+# ----------------------------------------------------------------------------- the model of one view
 
-def model_list(temporal, inter_view, mods, num_active, mvc_mods):
-    """Independent restatement of G.8.2.1 + G.8.2.2 for what the scenarios need. Entries are names of pictures
-    ('T:<n>' temporal pictures of the view, 'V:<view_id>' inter-view ones). Returns the final list, num_active long."""
-    lst = (temporal[:num_active] + inter_view)[:num_active]
+class ViewDpb:
+    """Independent restatement of the decoded reference picture marking (8.2.5, applied to one view by G.8.3)
+    for what the scenarios need: frames only, and every picture of a copy view is a reference picture.
+
+    Entries are (picNum or LongTermFrameIdx, name), name being the content of the picture ('T:<au>')."""
+
+    def __init__(self, max_refs):
+        self.max_refs = max(max_refs, 1)
+        self.st = []        # short-term, [(PicNum, name)]
+        self.lt = []        # long-term,  [(LongTermFrameIdx, name)]
+
+    def idr(self):
+        self.st, self.lt = [], []
+
+    def gap(self, prev_pic_num, pic_num, max_frame_num):
+        """8.2.5.2: the frame_num values that the view skipped get a "non-existing" short-term picture each,
+        marked with the sliding window. They take a position in the lists but must never be read."""
+        fn = (prev_pic_num + 1) % max_frame_num
+        while fn != pic_num % max_frame_num:
+            self.store(fn, 'X:%d' % fn, None)
+            fn = (fn + 1) % max_frame_num
+
+    def initial_p_list(self):
+        """8.2.4.2.1: short-term by descending PicNum, then long-term by ascending LongTermPicNum"""
+        return [(('st', n), name) for n, name in sorted(self.st, reverse=True)] + \
+               [(('lt', i), name) for i, name in sorted(self.lt)]
+
+    def store(self, pic_num, name, mmcos):
+        """8.2.5.3 (sliding window, mmcos None) or 8.2.5.4 (the given memory_management_control_operations)"""
+        if mmcos is None:
+            if len(self.st) + len(self.lt) >= self.max_refs and self.st:
+                self.st.remove(min(self.st))
+            self.st.append((pic_num, name))
+            return
+        current_is_lt = False
+        for op in mmcos:
+            if op[0] == 1:                                             # a short-term picture is unused
+                self.st = [e for e in self.st if e[0] != pic_num - (op[1] + 1)]
+            elif op[0] == 2:                                           # a long-term picture is unused
+                self.lt = [e for e in self.lt if e[0] != op[1]]
+            elif op[0] == 3:                                           # a short-term picture becomes long-term
+                target = [e for e in self.st if e[0] == pic_num - (op[1] + 1)]
+                assert target, 'scenario error: MMCO 3 on a picture that is not a short-term reference'
+                self.st = [e for e in self.st if e not in target]
+                self.lt = [e for e in self.lt if e[0] != op[2]]
+                self.lt.append((op[2], target[0][1]))
+            elif op[0] == 4:                                           # MaxLongTermFrameIdx
+                self.lt = [e for e in self.lt if e[0] <= op[1] - 1]
+            elif op[0] == 6:                                           # the current picture is long-term
+                self.lt = [e for e in self.lt if e[0] != op[1]]
+                self.lt.append((op[1], name))
+                current_is_lt = True
+            else:
+                raise AssertionError('MMCO %d is not in the model' % op[0])
+        if not current_is_lt:
+            self.st.append((pic_num, name))
+
+
+def model_list(temporal, inter_view, mods, num_active, cur_pic_num, max_frame_num):
+    """Independent restatement of G.8.2.1 + G.8.2.2 for what the scenarios need.
+
+    temporal:    the initial list of the temporal references, as ViewDpb.initial_p_list() returns it
+    inter_view:  the inter-view references in the order of the subset SPS, None where the view component is
+                 not there or is not an inter-view reference (its entry is skipped, G.8.2.1 NOTE 1, but it
+                 keeps its position, which is what picViewIdxLX of G.8.2.2.3 indexes)
+    Returns the names of the final list, num_active long."""
+    iv = [(('iv', j), name) for j, name in enumerate(inter_view) if name is not None]
+    lst = (temporal[:num_active] + iv)[:num_active]
     lst = list(lst) + [None] * (num_active - len(lst))
-    pred = -1
+    pred_view, pred_pic_num = -1, cur_pic_num
     max_view_idx = len(inter_view) - 1
     idx = 0
     for idc, val in (mods or []):
-        assert idc in (4, 5), 'the scenarios only use inter-view modifications'
-        d = val + 1
-        if idc == 4:
-            pred = pred - d
-            if pred < 0: pred += max_view_idx + 1
+        if idc in (4, 5):                                             # G.8.2.2.3
+            d = val + 1
+            pred_view = pred_view - d if idc == 4 else pred_view + d
+            if idc == 4 and pred_view < 0: pred_view += max_view_idx + 1
+            if idc == 5 and pred_view > max_view_idx: pred_view -= max_view_idx + 1
+            assert 0 <= pred_view <= max_view_idx, 'scenario error: picViewIdxLX out of range (%d)' % pred_view
+            assert inter_view[pred_view] is not None, \
+                'scenario error: the stream points at an inter-view reference that is not there'
+            entry = (('iv', pred_view), inter_view[pred_view])
+        elif idc in (0, 1):                                           # G.8.2.2.1
+            d = val + 1
+            no_wrap = pred_pic_num - d if idc == 0 else pred_pic_num + d
+            if idc == 0 and no_wrap < 0: no_wrap += max_frame_num
+            if idc == 1 and no_wrap >= max_frame_num: no_wrap -= max_frame_num
+            pred_pic_num = no_wrap
+            pic_num = no_wrap - max_frame_num if no_wrap > cur_pic_num else no_wrap
+            match = [e for e in temporal if e[0] == ('st', pic_num)]
+            assert match, 'scenario error: no short-term reference with PicNum %d' % pic_num
+            entry = match[0]
+        elif idc == 2:                                                # G.8.2.2.2
+            match = [e for e in temporal if e[0] == ('lt', val)]
+            assert match, 'scenario error: no long-term reference with LongTermPicNum %d' % val
+            entry = match[0]
         else:
-            pred = pred + d
-            if pred > max_view_idx: pred -= max_view_idx + 1
-        assert 0 <= pred <= max_view_idx, 'scenario error: picViewIdxLX out of range (%d)' % pred
-        target = inter_view[pred]
-        lst = lst[:idx] + [target] + lst[idx:]
+            raise AssertionError('modification_of_pic_nums_idc %d is not in the model' % idc)
+
+        lst = lst[:idx] + [entry] + lst[idx:]
         idx += 1
-        lst = lst[:idx] + [e for e in lst[idx:] if e != target]
+        lst = lst[:idx] + [e for e in lst[idx:] if e is None or e[0] != entry[0]]
         lst = (lst + [None] * num_active)[:num_active]
-    return lst
+    return [e if e is None else e[1] for e in lst]
 
 # ----------------------------------------------------------------------------- stream assembly
 
@@ -232,15 +332,17 @@ def build(scenario, base_path, twin_paths, out_path):
     n = len(base_pics)
     vids = scenario['view_ids']
     nviews = len(vids)
-    ssps = make_subset_sps(sps_n[2], vids, scenario['anchor_refs'], scenario['non_anchor_refs'], sps['level'])
+    ssps = make_subset_sps(sps_n[2], vids, scenario['anchor_refs'], scenario['non_anchor_refs'], sps['level'],
+                           sps['gaps_flag_bit'] if scenario.get('gaps_in_frame_num') else None)
     out = bytearray()
     out += nal(7, 3, sps_n[2]) + nal(15, 3, ssps) + nal(8, 3, pps_n[2]) + nal(8, 3, make_pps_copy(1, 0))
 
-    expected = [None] * nviews
     # POC of the base view pictures (decoding order) for the copy views
     pocs = [slice_poc_lsb(p[2], sps, p[0] == 5) for p in base_pics]
-    # per copy view bookkeeping: what is in its DPB (names of its own pictures), to model the temporal part
-    names = {}   # (view_idx, au) -> name of the picture content, e.g. 'view:1'
+    # the DPB of each copy view, to model the temporal part of its lists and its reference marking
+    dpbs = {v: ViewDpb(sps['max_refs']) for v in range(1, nviews) if scenario['views'][v][0] == 'copy'}
+    prev_pic_num = {v: 0 for v in dpbs}
+    max_frame_num = 1 << sps['log2_max_frame_num']
     copy_log = []
     for au in range(n):
         btype, bref, brbsp = base_pics[au]
@@ -260,20 +362,36 @@ def build(scenario, base_path, twin_paths, out_path):
                 lists = []
                 for l in range(2):
                     ids = (scenario['anchor_refs'] if anchor else scenario['non_anchor_refs'])[v][l]
-                    # a view component that is not an inter-view reference (inter_view_flag = 0) is not in the lists
-                    lists.append(['V:%d' % i for i in ids if scenario.get('inter_view_flag', {}).get(i, 1)])
-                plan = cfg['plan'](au)
+                    # a view component that is not an inter-view reference (inter_view_flag = 0) is not appended
+                    # to the list, but it keeps its position in the inter-view references of the subset SPS
+                    lists.append(['V:%d' % i if scenario.get('inter_view_flag', {}).get(i, 1) else None for i in ids])
+                # an IDR view component has no temporal reference, G.8.2.1 only gives it inter-view ones
+                if au_idr: dpbs[v].idr()
+
+                # frame_num, which a scenario may make jump to leave a gap behind (8.2.5.2). It is settled
+                # before the plan of the slice, which sees the DPB the gap left
+                pic_num = 0 if au_idr else cfg.get('frame_num', lambda a: a)(au) % max_frame_num
+                if not au_idr and pic_num != (prev_pic_num[v] + 1) % max_frame_num:
+                    dpbs[v].gap(prev_pic_num[v], pic_num, max_frame_num)
+                prev_pic_num[v] = pic_num
+
+                # the plan of the slice, which may depend on what the view has in its DPB at this point
+                plan = cfg['plan'](au, dpbs[v])
                 num_active = plan.get('num_active', (1, 1))
                 mods = plan.get('mods', [None, None])
                 ref_idx = plan.get('ref_idx', 0)
-                rb = copy_slice(sps, 1, cfg['kind'], au_idr, au % (1 << sps['log2_max_frame_num']) if not au_idr else 0,
-                                pocs[au], num_active, mods, ref_idx)
+                mmcos = plan.get('mmcos')
+                rb = copy_slice(sps, 1, cfg['kind'], au_idr, pic_num, pocs[au], num_active, mods, ref_idx, mmcos)
                 out += nal(20, 1, rb, mvc_ext(0 if au_idr else 1, 0, vids[v], 0, 1 if anchor else 0, 1))
-                # the temporal references of the list are the pictures that this view decoded before. The scenarios
-                # only rely on them when the list can not have been modified in a way that puts them back in front
-                temporal = [] if au_idr else ['T:%d' % (au - 1)]
+
+                # for a B slice the temporal part of the list is not the one below (8.2.4.2.3 sorts it by POC):
+                # the B scenarios must not depend on it, they put an inter-view reference at the entry they read
+                temporal = [] if au_idr else dpbs[v].initial_p_list()
                 l = 0 if cfg['kind'] == 'P' else 1
-                final = model_list(temporal, lists[l], mods[l], num_active[l], True)
-                copy_log.append({'view': v, 'au': au, 'anchor': bool(anchor), 'list': l, 'ref_idx': ref_idx, 'entry': final[ref_idx]})
+                final = model_list(temporal, lists[l], mods[l], num_active[l], pic_num, max_frame_num)
+                copy_log.append({'view': v, 'au': au, 'anchor': bool(anchor), 'list': l, 'ref_idx': ref_idx,
+                                 'entry': final[ref_idx], 'entries': final})
+                # the picture is a reference picture of its view: it is marked once it is decoded
+                dpbs[v].store(pic_num, 'T:%d' % au, None if au_idr else mmcos)
     open(out_path, 'wb').write(bytes(out))
     return {'num_pictures': n, 'copy_log': copy_log, 'pocs': pocs}
