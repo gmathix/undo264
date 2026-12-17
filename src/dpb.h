@@ -12,11 +12,8 @@
 
 #include "util/bitreader.h"
 
-enum DpbStatus {
-    UNUSED_REF        = 0,
-    SHORT_TERM_REF    = 1,
-    LONG_TERM_REF     = 2,
-};
+/* enum DpbStatus (UNUSED_REF, SHORT_TERM_REF, LONG_TERM_REF) is declared in picture.h, next to the field
+ * of Picture that holds it */
 
 typedef struct DPB {
     bool initialized;

@@ -40,7 +40,7 @@ static always_inline void derive_pred_weights(int refL0, int refL1, bool predFla
         int td = _clip3(-128, 127, pic1->poc - pic0->poc);
 
         if (td == 0 ||
-            (pic0->dpb_status == LONG_TERM_REF || pic1->dpb_status == LONG_TERM_REF)) {
+            pic_is_long_term_in(pic0, currPic->view_idx) || pic_is_long_term_in(pic1, currPic->view_idx)) {
             for (int i = 0; i < 3; i++) {
                 ctx->wpred.weight[L0][i] = ctx->wpred.weight[L1][i] = 32;
             }

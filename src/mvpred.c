@@ -391,8 +391,7 @@ static always_inline void derive_spatial_direct_mv(Macroblock *mb, int partIdx, 
         mvL0 = (MotionVector) {0, 0, 0};
         mvL1 = (MotionVector) {0, 0, 0};
 
-        bool colZero = (ctx->dpb->refs[L1][1+0]->dpb_status == SHORT_TERM_REF) &&
-                       (ctx->dpb->refs[L1][1+0]->view_idx == ctx->curr_pic->view_idx) && /* not an inter-view reference */
+        bool colZero = pic_is_short_term_in(ctx->dpb->refs[L1][1+0], ctx->curr_pic->view_idx) &&
                        (mvCol.ref_idx == 0) &&
                        (mvCol.x >= -1 && mvCol.x <= 1) &&
                        (mvCol.y >= -1 && mvCol.y <= 1);
@@ -448,7 +447,7 @@ static always_inline void derive_temporal_direct_mv(Macroblock *mb, int partIdx,
         Picture *pic0 = ctx->dpb->refs[L0][1+refIdxL0];
         Picture *pic1 = ctx->dpb->refs[L1][1+refIdxL1];
 
-        if (pic0->dpb_status == LONG_TERM_REF || (pic1->poc - pic0->poc == 0)) {
+        if (pic_is_long_term_in(pic0, currPic->view_idx) || (pic1->poc - pic0->poc == 0)) {
             mvL0 = (MotionVector) {refIdxL0, mvCol.x, mvCol.y};
             mvL1 = (MotionVector) {refIdxL1, 0, 0};
         } else {

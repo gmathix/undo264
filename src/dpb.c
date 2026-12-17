@@ -111,16 +111,17 @@ static Picture *findRefPic(DPB *dpb, PictureField fieldGetter, int fieldValue) {
 
 /** ==================== REFERENCE PICTURE NUMBERS MANAGEMENT ==================== **/
 
-/* An inter-view reference is in the DPB of another view, where it is marked short-term and has the PicNum of that
- * view: it must not be mistaken for a short-term picture of the current view. */
+/* PicNumF() and LongTermPicNumF() of G.8.2.2.1 and G.8.2.2.2. An inter-view reference is in the DPB of another
+ * view, where it is marked short-term and has the PicNum of that view: it must not be mistaken for a short-term
+ * picture of the current view (see pic_is_short_term_in()). */
 static int picNum(const DPB *dpb, Picture **lX, int idx, int maxPicNum) {
-    if (lX[1+idx] != NULL && lX[1+idx]->view_idx == dpb->view_idx && lX[1+idx]->dpb_status == SHORT_TERM_REF)
+    if (lX[1+idx] != NULL && pic_is_short_term_in(lX[1+idx], dpb->view_idx))
         return lX[1+idx]->pic_num;
     return maxPicNum;
 }
 
 static int ltPicNum(const DPB *dpb, Picture **lX, int idx, int maxLtIdx) {
-    if (lX[1+idx] != NULL && lX[1+idx]->view_idx == dpb->view_idx && lX[1+idx]->dpb_status == LONG_TERM_REF)
+    if (lX[1+idx] != NULL && pic_is_long_term_in(lX[1+idx], dpb->view_idx))
         return lX[1+idx]->long_term_frame_idx;
     return 2 * (maxLtIdx + 1);
 }

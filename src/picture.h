@@ -11,6 +11,13 @@
 #include "decoder.h"
 #include "ps.h"
 
+/* how a picture of the DPB is marked (8.2.5), the dpb_status field of Picture below */
+enum DpbStatus {
+    UNUSED_REF        = 0,
+    SHORT_TERM_REF    = 1,
+    LONG_TERM_REF     = 2,
+};
+
 typedef struct Picture {
 
 	uint8_t   *luma;
@@ -77,6 +84,19 @@ typedef struct Picture {
 
 
 extern Picture EMPTY_PICTURE;
+
+
+/* G.8.4: an inter-view reference in a reference list of the current view is "considered as not being marked as
+ * used for short-term reference or used for long-term reference", whatever it is marked as in the DPB of its own
+ * view. A picture of another view can only have got into a list as an inter-view reference, so the view order
+ * index is all it takes to tell. Use these instead of reading dpb_status wherever the decoding process asks
+ * whether a picture of a reference list is a short-term or a long-term reference. */
+static always_inline bool pic_is_short_term_in(const Picture *pic, int view_idx) {
+    return pic->dpb_status == SHORT_TERM_REF && pic->view_idx == view_idx;
+}
+static always_inline bool pic_is_long_term_in(const Picture *pic, int view_idx) {
+    return pic->dpb_status == LONG_TERM_REF && pic->view_idx == view_idx;
+}
 
 
 
