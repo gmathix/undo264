@@ -17,6 +17,14 @@ Baseline profile, Main and High profile:
 - Long-term reference pictures
 - YUV 4:2:0 and monochrome output
 
+Stereo High and Multiview High profiles (MVC, Annex G):
+- Any number of views, with their inter-view dependencies
+- Inter-view prediction: reference list initialization and modification
+- One DPB per view: POC, reference marking and output order are per view
+- `--all-views` decodes every view, the base view going to the output file and the others next to it
+  (`out.yuv` -> `out_view1.yuv`, ...). Without it only the base view is decoded, as a decoder that does
+  not know about MVC does
+
 Does and will not support :
 - MBAFF/PAFF
 - Picture field coding
@@ -29,19 +37,29 @@ Does and will not support :
 # Correctness and Testing
 
 Undo264 gives bit-exact output on all official ITU-T conformance bitstreams for Baseline, Main and High profiles
-(AVCv1 and FRExt suites), excluding bitstreams that are out of this decoder's scope.
+(AVCv1 and FRExt suites), excluding bitstreams that are out of this decoder's scope. The MVC suite decodes with
+every view, and its base view is bit-exact on all of its bitstreams but the two interlaced ones.
 
-A script for downloading the AVCv1 (Baseline, Main) and FRExt (High) suites is available in the test/ folder,
+A script for downloading the AVCv1 (Baseline, Main), FRExt (High) and MVC suites is available in the test/ folder,
 as well as an automated script to run those test suites
 and compare undo264's output either against given reference decoded files or against FFmpeg's H.264 decoder output,
 which is supposed to be bit-exact.
 
-To run the test suites in the test/ folder :
+To run the test suites in the test/conformance/ folder :
 ```shell
 chmod +x download_vectors.sh && chmod +x conformance_test.sh
 ./download_vectors.sh # may take a while to download and extract
 ./conformance_test.sh --target release AVCv1
 ./conformance_test.sh --target release FRExt
+./conformance_test.sh --target release MVC
+```
+
+The MVC package holds no reference at all and FFmpeg only decodes the base view of an MVC stream, so the non-base
+views have no reference to be compared with. They are checked by `test/mvc/run_mvc_tests.py`, which builds MVC
+streams out of ordinary x264 streams (see `test/mvc/mvc_streams.py`) whose expected per-view output is known,
+and covers inter-view prediction, the reference list construction and the reference marking of a non-base view:
+```shell
+python3 test/mvc/run_mvc_tests.py   # needs ffmpeg with libx264
 ```
 
 # Robustness
