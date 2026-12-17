@@ -171,22 +171,25 @@ void mvc_build_inter_view_refs(Undo264Context *ctx, const NalUnit *nal, const Su
         int num_refs = anchor ? ext->num_anchor_refs[view_idx][list] : ext->num_non_anchor_refs[view_idx][list];
         const uint16_t *ref_view_ids = anchor ? ext->anchor_ref[view_idx][list] : ext->non_anchor_ref[view_idx][list];
 
-        int count = 0;
+        /* the entries keep the positions they have in the subset SPS, because that is what picViewIdxLX of
+         * G.8.2.2.3 indexes. An entry is NULL when its view component is not there (an incomplete access unit)
+         * or is not an inter-view reference (inter_view_flag = 0): the spec says such a reference "may not
+         * exist" when the lists are initialized, it is only skipped there */
         for (int j = 0; j < num_refs; j++) {
             /* the view order index of the reference view, to find it among the view components decoded so far */
             int ref_idx = -1;
             for (unsigned k = 0; k < ext->num_views; k++) {
                 if (ext->view_id[k] == ref_view_ids[j]) { ref_idx = (int)k; break; }
             }
-            /* a view component that is not there, or that is not an inter-view reference (inter_view_flag = 0),
-             * is not in the list */
+
+            dpb->iv_refs[list][j] = NULL;
             for (int a = 0; a < mvc->au_count && ref_idx >= 0; a++) {
                 if (mvc->au[a].view_idx == ref_idx && mvc->au[a].view_idx < view_idx) {
-                    dpb->iv_refs[list][count++] = mvc->au[a].pic;
+                    dpb->iv_refs[list][j] = mvc->au[a].pic;
                     break;
                 }
             }
         }
-        dpb->num_iv_refs[list] = count;
+        dpb->num_iv_refs[list] = num_refs;
     }
 }

@@ -508,6 +508,7 @@ static void print_ref_lists(Picture *pic, DPB *dpb) {
 static void append_inter_view_refs(DPB *dpb, int list, int *num_entries) {
     for (int j = 0; j < dpb->num_iv_refs[list] && *num_entries < MAX_NUM_REF_PICTURES; j++) {
         Picture *pic = dpb->iv_refs[list][j];
+        if (!pic) continue;  // a reference that is not there is skipped, it takes no position in the list
         /* the picture belongs to another DPB, whose list state is only reset by its own slices */
         if (!pic->in_list[list]) {
             pic->lowest_list_index[list] = *num_entries;
@@ -530,8 +531,10 @@ void init_ref_pic_lists(DPB *dpb, SliceHeader *sh) {
     /* the pictures of other views that this slice can reference may carry list state from slices of their own view */
     for (int l = 0; l < 2; l++) {
         for (int j = 0; j < dpb->num_iv_refs[l]; j++) {
-            dpb->iv_refs[l][j]->in_list[0] = dpb->iv_refs[l][j]->in_list[1] = false;
-            dpb->iv_refs[l][j]->lowest_list_index[0] = dpb->iv_refs[l][j]->lowest_list_index[1] = -1;
+            Picture *iv = dpb->iv_refs[l][j];
+            if (!iv) continue;
+            iv->in_list[0] = iv->in_list[1] = false;
+            iv->lowest_list_index[0] = iv->lowest_list_index[1] = -1;
         }
     }
 
@@ -740,6 +743,11 @@ static void ref_pic_list_modif_view(Slice *slice, bool is_l0, int *refIdxLX, int
     if (picViewIdxLX < 0 || picViewIdxLX > maxViewIdx) return; // abs_diff far out of range
 
     Picture *refpic = dpb->iv_refs[list][picViewIdxLX];
+    if (!refpic) {
+        /* "an inter-view prediction reference that does not exist shall not be in the modified RefPicListX" */
+        printf("warning: a reference list modification points at a view component that is not there, ignoring\n");
+        return;
+    }
     for (int cIdx = num_ref_idx_lX_active; cIdx > *refIdxLX; cIdx--) {
         lX[1+cIdx] = lX[1+cIdx-1];
     }
