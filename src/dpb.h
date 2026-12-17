@@ -43,6 +43,17 @@ typedef struct DPB {
 
     int curr_pic_dpb_id; // assign a unique id to each picture currently present in the DPB slots
                          // value 0 is reserved to EMPTY_PIC
+
+    /* MVC: one DPB per view. */
+    int view_idx;        // view order index of the view this DPB belongs to, 0 for the base view
+    int pic_id_base;     // added to the ids above so that they are unique across the DPBs of all views:
+                         // an inter-view reference is in the DPB of another view, and the deblocking filter
+                         // tells reference pictures apart by id
+
+    /* inter-view reference pictures that the current slice can use, per list, in the order of the subset SPS
+     * (G.8.2.1). Filled by mvc_build_inter_view_refs() before the reference lists of the slice are built */
+    Picture *iv_refs[2][MAX_INTER_VIEW_REFS];
+    int      num_iv_refs[2];
 } DPB ;
 
 
@@ -60,6 +71,8 @@ static always_inline DPB *make_dpb(Undo264Context *ctx) {
     dpb->maxPocLsb = -1;
 
     dpb->curr_pic_dpb_id = 1;
+    dpb->view_idx = 0;
+    dpb->pic_id_base = 0;
     for (int i = 0; i < dpb->lists_size; i++) {
         dpb->refs[L0][i] = &EMPTY_PICTURE;
         dpb->refs[L1][i] = &EMPTY_PICTURE;
@@ -78,7 +91,7 @@ void derive_poc(DPB *dpb, Picture *pic);
 void store_picture(DPB *dpb, Picture *pic);
 
 void init_ref_pic_lists(DPB *dpb, struct SliceHeader *sh);
-void ref_pic_list_modification(uint8_t type, struct Slice *slice, int maxFrameNum, int *maxLtIdx, const Undo264Context *ctx);
+void ref_pic_list_modification(uint8_t type, bool mvc, struct Slice *slice, int maxFrameNum, int *maxLtIdx, Undo264Context *ctx);
 void dec_ref_pic_marking(DPB *dpb, struct Slice *slice, BitReader *br);
 
 void dpb_init(DPB *dpb, SPS *sps);

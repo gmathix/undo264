@@ -111,6 +111,7 @@ set(UNDO264_SOURCES
         src/picture.c
         src/dequant.c
         src/dpb.c
+        src/mvc.c
         src/loopfilter.c
         src/cabac.c
         src/util/dump_info.c

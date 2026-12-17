@@ -111,21 +111,23 @@ static Picture *findRefPic(DPB *dpb, PictureField fieldGetter, int fieldValue) {
 
 /** ==================== REFERENCE PICTURE NUMBERS MANAGEMENT ==================== **/
 
-static int picNum(Picture **lX, int idx, int maxPicNum) {
-    if (lX[1+idx] != NULL && lX[1+idx]->dpb_status == SHORT_TERM_REF)
+/* An inter-view reference is in the DPB of another view, where it is marked short-term and has the PicNum of that
+ * view: it must not be mistaken for a short-term picture of the current view. */
+static int picNum(const DPB *dpb, Picture **lX, int idx, int maxPicNum) {
+    if (lX[1+idx] != NULL && lX[1+idx]->view_idx == dpb->view_idx && lX[1+idx]->dpb_status == SHORT_TERM_REF)
         return lX[1+idx]->pic_num;
     return maxPicNum;
 }
 
-static int ltPicNum(Picture **lX, int idx, int maxLtIdx) {
-    if (lX[1+idx] != NULL && lX[1+idx]->dpb_status == LONG_TERM_REF)
+static int ltPicNum(const DPB *dpb, Picture **lX, int idx, int maxLtIdx) {
+    if (lX[1+idx] != NULL && lX[1+idx]->view_idx == dpb->view_idx && lX[1+idx]->dpb_status == LONG_TERM_REF)
         return lX[1+idx]->long_term_frame_idx;
     return 2 * (maxLtIdx + 1);
 }
 
 void derive_poc(DPB *dpb, Picture *pic) {
     if (dpb->maxPocLsb == -1) {
-        dpb->maxPocLsb = 1 << (dpb->ctx->ps->sps->log2_max_poc_lsb_minus4 + 4);
+        dpb->maxPocLsb = 1 << (pic->sh->sps->log2_max_poc_lsb_minus4 + 4);
     }
     if (pic->sh->sps->poc_type == 0) {
         /* most used, provides the most flexibility for complex GOP
@@ -249,7 +251,7 @@ static void output_pic(int idx, DPB *dpb) {
         dump_picture(pic, dpb->ctx);
         pic->output_idx = dpb->pictures_dumped;
 
-        if (dpb->ctx->cli_options->dump_info) {
+        if (dpb->ctx->cli_options->dump_info && pic->view_idx == 0) {
             write_frame_header_json(pic, pic->json_payload);
             write_frame_json(dpb->ctx, pic->json_payload);
         }
@@ -499,6 +501,21 @@ static void print_ref_lists(Picture *pic, DPB *dpb) {
 }
 #endif
 
+/* G.8.2.1: the inter-view reference pictures come after the temporal references of the initial lists.
+ * They are put right after them whatever num_ref_idx_active is: what is past it is dropped anyway, so this
+ * is the same as truncating the temporal list first and appending the inter-view ones to what is left. */
+static void append_inter_view_refs(DPB *dpb, int list, int *num_entries) {
+    for (int j = 0; j < dpb->num_iv_refs[list] && *num_entries < MAX_NUM_REF_PICTURES; j++) {
+        Picture *pic = dpb->iv_refs[list][j];
+        /* the picture belongs to another DPB, whose list state is only reset by its own slices */
+        if (!pic->in_list[list]) {
+            pic->lowest_list_index[list] = *num_entries;
+            pic->in_list[list] = true;
+        }
+        dpb->refs[list][1 + (*num_entries)++] = pic;
+    }
+}
+
 void init_ref_pic_lists(DPB *dpb, SliceHeader *sh) {
     dpb_empty_ref_lists(dpb);
 
@@ -506,7 +523,20 @@ void init_ref_pic_lists(DPB *dpb, SliceHeader *sh) {
 
     Picture *curr_pic = dpb->ctx->curr_pic;
 
-    if (IS_P_SLICE(sh->slice_type) || IS_SP_SLICE(sh->slice_type)) {
+    /* an IDR view component of a non-base view has no temporal reference: it is only predicted from other views */
+    bool no_temporal_refs = sh->idr_pic_flag && dpb->view_idx > 0;
+
+    /* the pictures of other views that this slice can reference may carry list state from slices of their own view */
+    for (int l = 0; l < 2; l++) {
+        for (int j = 0; j < dpb->num_iv_refs[l]; j++) {
+            dpb->iv_refs[l][j]->in_list[0] = dpb->iv_refs[l][j]->in_list[1] = false;
+            dpb->iv_refs[l][j]->lowest_list_index[0] = dpb->iv_refs[l][j]->lowest_list_index[1] = -1;
+        }
+    }
+
+    if (no_temporal_refs) {
+        /* nothing */
+    } else if (IS_P_SLICE(sh->slice_type) || IS_SP_SLICE(sh->slice_type)) {
         /* short-term ref frames first, sorted by descending PicNum
          * long-term ref frames second, sorted by ascending PicNum
          */
@@ -597,6 +627,15 @@ void init_ref_pic_lists(DPB *dpb, SliceHeader *sh) {
         }
     }
 
+    if (dpb->view_idx > 0) {
+        if (IS_P_SLICE(sh->slice_type) || IS_SP_SLICE(sh->slice_type) || IS_B_SLICE(sh->slice_type)) {
+            append_inter_view_refs(dpb, L0, &dpb->effective_ref_idx_l0_active);
+        }
+        if (IS_B_SLICE(sh->slice_type)) {
+            append_inter_view_refs(dpb, L1, &dpb->effective_ref_idx_l1_active);
+        }
+    }
+
     pad_list_with_empty(dpb, dpb->refs[L0]);
     pad_list_with_empty(dpb, dpb->refs[L1]);
 }
@@ -644,7 +683,7 @@ static void ref_pic_list_modif_st(Slice *slice, bool is_l0, int *refIdxLX, int m
     lX[1+(*refIdxLX)++] = refpic;
     int nIdx = *refIdxLX;
     for (int cIdx = *refIdxLX; cIdx <= num_ref_frames_active; cIdx++) {
-        if (picNum(lX, cIdx, maxFrameNum) != picNumLX) {
+        if (picNum(dpb, lX, cIdx, maxFrameNum) != picNumLX) {
             lX[1+nIdx] = lX[1+cIdx];
             nIdx++;
         }
@@ -655,7 +694,7 @@ static void ref_pic_list_modif_st(Slice *slice, bool is_l0, int *refIdxLX, int m
 static void ref_pic_list_modif_lt(Slice *slice, bool is_l0,  int *refIdxLX, int lt_pic_num, int *maxLtIdx, const Undo264Context *ctx) {
     DPB *dpb = ctx->dpb;
 
-    int num_ref_idx_lX_active = (int)(is_l0 ? slice->sh->num_ref_idx_l0_active_minus1+1 : slice->sh->num_ref_idx_l1_active_minus1);
+    int num_ref_idx_lX_active = (int)(is_l0 ? slice->sh->num_ref_idx_l0_active_minus1+1 : slice->sh->num_ref_idx_l1_active_minus1+1);
     Picture **lX = is_l0 ? dpb->refs[L0] : dpb->refs[L1];
 
     Picture *refpic = findRefPic(dpb, returnLTPicNum, lt_pic_num);
@@ -665,66 +704,96 @@ static void ref_pic_list_modif_lt(Slice *slice, bool is_l0,  int *refIdxLX, int 
     lX[1+(*refIdxLX)++] = refpic;
     int nIdx = *refIdxLX;
     for (int cIdx = *refIdxLX; cIdx <= num_ref_idx_lX_active; cIdx++) {
-        if (ltPicNum(lX, cIdx, *maxLtIdx) != lt_pic_num) {
+        if (ltPicNum(dpb, lX, cIdx, *maxLtIdx) != lt_pic_num) {
             lX[1+nIdx++] = lX[1+cIdx];
         }
     }
 }
 
-void ref_pic_list_modification(uint8_t type, Slice *slice, int maxFrameNum, int *maxLtIdx, const Undo264Context *ctx) {
+/* G.8.2.2.3: puts the inter-view reference with index picViewIdxLX (in the list of inter-view references of the
+ * slice, in the order of the subset SPS) at position refIdxLX, as the other modification processes do.
+ *   idc 4: picViewIdxLX = picViewIdxLXPred - (abs_diff_view_idx_minus1 + 1), wrapping around below 0
+ *   idc 5: picViewIdxLX = picViewIdxLXPred + (abs_diff_view_idx_minus1 + 1), wrapping around above maxViewIdx
+ * picViewIdxLXPred starts at -1 for each list of each slice and is the last picViewIdxLX after that. */
+static void ref_pic_list_modif_view(Slice *slice, bool is_l0, int *refIdxLX, int modif_idc, int abs_diff, const Undo264Context *ctx) {
+    DPB *dpb = ctx->dpb;
+    int list = is_l0 ? L0 : L1;
+
+    int maxViewIdx = dpb->num_iv_refs[list] - 1;
+    int num_ref_idx_lX_active = (int)(is_l0 ? slice->sh->num_ref_idx_l0_active_minus1+1 : slice->sh->num_ref_idx_l1_active_minus1+1);
+    Picture **lX = dpb->refs[list];
+
+    if (maxViewIdx < 0) return; // nothing to point at: not a valid stream, but nothing to do either
+
+    int pred = slice->picViewIdxPred[list];
+    int picViewIdxLX;
+    if (modif_idc == 4) {
+        picViewIdxLX = pred - abs_diff;
+        if (picViewIdxLX < 0) picViewIdxLX += maxViewIdx + 1;
+    } else {
+        picViewIdxLX = pred + abs_diff;
+        if (picViewIdxLX > maxViewIdx) picViewIdxLX -= maxViewIdx + 1;
+    }
+    slice->picViewIdxPred[list] = picViewIdxLX;
+
+    if (picViewIdxLX < 0 || picViewIdxLX > maxViewIdx) return; // abs_diff far out of range
+
+    Picture *refpic = dpb->iv_refs[list][picViewIdxLX];
+    for (int cIdx = num_ref_idx_lX_active; cIdx > *refIdxLX; cIdx--) {
+        lX[1+cIdx] = lX[1+cIdx-1];
+    }
+    lX[1+(*refIdxLX)++] = refpic;
+    int nIdx = *refIdxLX;
+    for (int cIdx = *refIdxLX; cIdx <= num_ref_idx_lX_active; cIdx++) {
+        if (lX[1+cIdx] != refpic) {
+            lX[1+nIdx++] = lX[1+cIdx];
+        }
+    }
+}
+
+/* 7.3.3.1 and G.7.3.3.1.1: ref_pic_list_modification() and ref_pic_list_mvc_modification() (mvc = true),
+ * which only differ by the modification_of_pic_nums_idc values 4 and 5 that the second one allows */
+void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFrameNum, int *maxLtIdx, Undo264Context *ctx) {
     BitReader *br = ctx->br;
 
-    int refIdxL0 = 0;
-    if (type%5 != 2 && type%5 != 4) {
+    for (int list = L0; list <= L1; list++) {
+        bool is_l0 = list == L0;
+
+        if (is_l0 ? (type%5 == 2 || type%5 == 4) : (type%5 != 1)) continue;
+
         #ifdef SLICES_LOG
-            printf("  * l0 modifications\n");
+            printf("  * l%d modifications\n", list);
         #endif
-        int l0_modif_flag = read_u(br, 1);
-        if (l0_modif_flag) {
-            uint32_t modif_idc = 0;
-            do {
-                modif_idc = read_ue(br);
-                #ifdef SLICES_LOG
-                    printf("   modif_idc:%d\n", modif_idc);
-                #endif
-                if (modif_idc == 0 || modif_idc == 1) {
-                    uint32_t abs_diff = read_ue(br) + 1;
-                    ref_pic_list_modif_st(slice, true, &refIdxL0, modif_idc, abs_diff, maxFrameNum, ctx);
-                } else if (modif_idc == 2) {
-                    uint32_t lt_pic_num = read_ue(br);
-                    ref_pic_list_modif_lt(slice, true, &refIdxL0, lt_pic_num, maxLtIdx, ctx);
-                }
-            } while (modif_idc != 3);
-        } else {
+        int refIdxLX = 0;
+        int modif_flag = read_u(br, 1);
+        if (!modif_flag) {
             #ifdef SLICES_LOG
                 printf("    no modification\n");
             #endif
+            continue;
         }
-    }
 
-    int refIdxL1 = 0;
-    if (type%5 == 1) {
-        #ifdef SLICES_LOG
-            printf("  * l1 modifications\n");
-        #endif
-        int l1_modif_flag = read_u(br, 1);
-        if (l1_modif_flag) {
-            uint32_t modif_idc = 0;
-            do {
-                modif_idc = read_ue(br);
-                if (modif_idc == 0 || modif_idc == 1) {
-                    uint32_t abs_diff = read_ue(br) + 1;
-                    ref_pic_list_modif_st(slice, false, &refIdxL1, modif_idc, abs_diff, maxFrameNum, ctx);
-                } else if (modif_idc == 2) {
-                    uint32_t lt_pic_num = read_ue(br);
-                    ref_pic_list_modif_lt(slice, false, &refIdxL1, lt_pic_num, maxLtIdx, ctx);
-                }
-            } while (modif_idc != 3);
-        } else {
+        uint32_t modif_idc = 0;
+        do {
+            modif_idc = read_ue(br);
             #ifdef SLICES_LOG
-                printf("    no modifications\n");
+                printf("   modif_idc:%d\n", modif_idc);
             #endif
-        }
+            if (modif_idc == 0 || modif_idc == 1) {
+                uint32_t abs_diff = read_ue(br) + 1;
+                ref_pic_list_modif_st(slice, is_l0, &refIdxLX, modif_idc, abs_diff, maxFrameNum, ctx);
+            } else if (modif_idc == 2) {
+                uint32_t lt_pic_num = read_ue(br);
+                ref_pic_list_modif_lt(slice, is_l0, &refIdxLX, lt_pic_num, maxLtIdx, ctx);
+            } else if (modif_idc == 4 || modif_idc == 5) {
+                DEC_CHECK(ctx, mvc, UNDO_ERR_BITSTREAM,
+                    "modification_of_pic_nums_idc %u is only valid in a coded slice extension", modif_idc);
+                uint32_t abs_diff = read_ue(br) + 1; // abs_diff_view_idx_minus1 + 1
+                ref_pic_list_modif_view(slice, is_l0, &refIdxLX, modif_idc, abs_diff, ctx);
+            } else if (modif_idc != 3) {
+                DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid modification_of_pic_nums_idc: %u", modif_idc);
+            }
+        } while (modif_idc != 3);
     }
 
 #if SLICES_LOG
@@ -947,7 +1016,8 @@ void store_picture(DPB *dpb, Picture *pic) {
     }
 
 
-    pic->dpb_pic_id = dpb->curr_pic_dpb_id;
+    /* ids are local to the DPB (1..slots_size+1) and offset by pic_id_base, which is different for each view */
+    int local_id = dpb->curr_pic_dpb_id;
     while (1) {
         dpb->curr_pic_dpb_id = (dpb->curr_pic_dpb_id + 1) % (dpb->slots_size+2); // 0 reserved for EMPTY_PICTURE
         if (dpb->curr_pic_dpb_id == 0) dpb->curr_pic_dpb_id = 1;
@@ -955,13 +1025,14 @@ void store_picture(DPB *dpb, Picture *pic) {
         // check that no other picture has this id (could happen with long-term ref frames)
         int match = 0;
         for (int i = 0; i < dpb->slots_size; i++) {
-            if (dpb->slots[i] && dpb->slots[i]->dpb_pic_id == pic->dpb_pic_id && dpb->slots[i] != pic) {
-                pic->dpb_pic_id = dpb->curr_pic_dpb_id;
+            if (dpb->slots[i] && dpb->slots[i]->dpb_pic_id - dpb->pic_id_base == local_id && dpb->slots[i] != pic) {
+                local_id = dpb->curr_pic_dpb_id;
                 match = 1;
             }
         }
         if (!match) break;
     }
+    pic->dpb_pic_id = dpb->pic_id_base + local_id;
 
 
 

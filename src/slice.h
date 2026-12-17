@@ -13,6 +13,7 @@
 #include "util/expgolomb.h"
 #include "util/sliceutil.h"
 #include "dpb.h"
+#include "mvc.h"
 #include "tests/profiler.h"
 
 
@@ -68,6 +69,8 @@ typedef struct Slice {
     int picNumL1Pred;
     bool rplm_occured_l0;
     bool rplm_occured_l1;
+
+    int picViewIdxPred[2];   // picViewIdxLXPred of ref_pic_list_mvc_modification(), -1 at the start of a slice
 } Slice ;
 
 
@@ -88,6 +91,7 @@ static always_inline void slice_reset(Slice *slice) {
     slice->sh = NULL;
     slice->rplm_occured_l0 = false;
     slice->rplm_occured_l1 = false;
+    slice->picViewIdxPred[0] = slice->picViewIdxPred[1] = -1;
 }
 
 
@@ -172,13 +176,22 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     BitReader *br = ctx->br;
     ParamSets *ps = ctx->ps;
 
+    /* slices of non-base views are coded slice extensions: their PPS refers to a subset SPS and they are
+     * decoded in the DPB of their view, which mvc_select_ext_slice() made current. Base view slices are
+     * preceded by a prefix NAL unit in MVC streams, taken care of just below. */
+    bool ext = nal_unit->type == NAL_CODED_SLICE_EXTENSION;
+    if (!ext) mvc_switch_view(ctx, 0);
+
     uint32_t first_mb   = read_ue(br);
     uint32_t slice_type = read_ue(br);
     uint32_t pps_id     = read_ue(br);
 
     if (first_mb == 0) {
         ctx->curr_pic = pic_pool_get(ctx->pool);
+        DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO_ERR_LIMIT, "no free picture in the pool (corrupted stream?)");
+        mvc_begin_picture(ctx, ctx->curr_pic, nal_unit);
     }
+    ctx->mvc->prefix_valid = false; // consumed by the first slice of the picture, only applies to one slice
     SliceHeader *sh = ctx->curr_pic->sh;
 
     sh->first_mb   = first_mb;
@@ -199,12 +212,15 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
 
 
     PPS *pps = ps->pps_list[sh->pps_id];
-    SPS *sps = ps->sps_list[pps->sps_id];
+    SPS *sps = ps_get_sps(ps, pps, ext);
 
     sh->pps = pps;
     sh->sps = sps;
     ps_activate_scaling(ctx, sps, pps);
-    sh->idr_pic_flag = nal_unit->type == NAL_CODED_SLICE_OF_IDR_PICTURE;
+    ctx->maxFrameNum = 1 << sps->log2_max_frame_num; // the one of the SPS of the view of this slice
+
+    /* G.7.4.1.1: in a coded slice extension IdrPicFlag is the opposite of non_idr_flag */
+    sh->idr_pic_flag = ext ? !nal_unit->mvc.non_idr_flag : nal_unit->type == NAL_CODED_SLICE_OF_IDR_PICTURE;
 
 
 
@@ -270,6 +286,9 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
 
     // init l0 and l1
     if (IS_P_SLICE(sh->slice_type) || IS_B_SLICE(sh->slice_type)) {
+        if (ext) {
+            mvc_build_inter_view_refs(ctx, nal_unit, (const SubsetSPS *)sps);
+        }
         init_ref_pic_lists(ctx->dpb, sh);
 
     }
@@ -297,11 +316,8 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
 
 
 
-    if (nal_unit->type == NAL_CODED_SLICE_EXTENSION) {
-        /* ref_pic_list_mvc_modification() */
-    } else {
-        ref_pic_list_modification(sh->slice_type, ctx->current_slice, ctx->maxFrameNum, &ctx->maxLongTermFrameIdx, ctx);
-    }
+    /* ref_pic_list_modification() or, for a coded slice extension, ref_pic_list_mvc_modification() */
+    ref_pic_list_modification(sh->slice_type, ext, ctx->current_slice, ctx->maxFrameNum, &ctx->maxLongTermFrameIdx, ctx);
 
 
     if ((pps->weighted_pred_flag && (p_slice || sp_slice)) ||

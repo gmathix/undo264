@@ -38,7 +38,13 @@ typedef struct Picture {
 	size_t dec_idx;
 	size_t output_idx;
     int  poc;
-    int  dpb_pic_id; // 0..MAX_DPB_SIZE
+    int  dpb_pic_id; // unique among all the pictures of all views that can be in a reference list at once, 0 is EMPTY_PICTURE
+
+    /* MVC */
+    int      view_idx;          // view order index (ViewIdx) of the view the picture belongs to, 0 for the base view
+    uint16_t view_id;
+    bool     anchor_pic_flag;
+    bool     inter_view_flag;   // can be used as an inter-view reference by the next views of its access unit
     bool in_list[2];
     int  lowest_list_index[2];
 
@@ -88,9 +94,10 @@ typedef struct PicturePool {
 Picture *picture_alloc(SPS *sps, Undo264Context *ctx);
 void     picture_free(Picture *p);
 void     picture_reset(Picture *p, Undo264Context *ctx);
-void     dump_picture(Picture *p, const Undo264Context *ctx);
+void     dump_picture(Picture *p, Undo264Context *ctx);
 
 void pic_pool_init(PicturePool *pool, Undo264Context *ctx);
+void pic_pool_grow(PicturePool *pool, int count, SPS *sps, Undo264Context *ctx);
 void pic_pool_free(PicturePool *pool);
 Picture *pic_pool_get(PicturePool *pool);
 void pic_pool_getback(Picture *pic, PicturePool *pool, Undo264Context *ctx);

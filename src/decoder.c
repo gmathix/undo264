@@ -12,6 +12,7 @@
 #include "dequant.h"
 #include "loopfilter.h"
 #include "dpb.h"
+#include "mvc.h"
 #include "mb.h"
 #include "ps.h"
 #include "dsp_init.h"
@@ -123,6 +124,7 @@ void decoder_init(Undo264Context *ctx) {
     ctx->current_slice = slice_alloc(ctx);
 
     ctx->dpb = make_dpb(ctx);
+    ctx->mvc = mvc_alloc(ctx);
 
     ctx->prf = calloc_check(1, sizeof(Profiler), ctx);
     profiler_init(ctx->prf);
@@ -181,16 +183,28 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 
     bitreader_init(ctx->br, nal_payload(nal_unit), nal_payload_size(nal_unit));
 
+    /* MVC NAL units. Without all_views only the base view is decoded, which is what a decoder that does not know
+     * about them has to do: they are ignored (they must NOT go through the slice path as base view slices) */
+    if (nal_unit->type == NAL_PREFIX) {
+        if (ctx->cli_options->all_views) mvc_on_prefix_nal(ctx, nal_unit);
+        return 0;
+    }
+    if (nal_unit->type == NAL_CODED_SLICE_EXTENSION) {
+        if (!ctx->cli_options->all_views || !mvc_select_ext_slice(ctx, nal_unit)) return 0;
+    }
+
     switch (nal_unit->type) {
         case NAL_SEI: return 0;
         case NAL_SPS:
             decode_sps(ctx); ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
             int num_mbs = ctx->ps->sps->pic_height_in_map_units * ctx->ps->sps->pic_width_in_mbs;
             if (!ctx->pic_pool_initialized || num_mbs != ctx->num_mbs) {
+                mvc_reset_views(ctx); // also makes the base view current
                 if (ctx->dpb->initialized) {
                     dpb_flush(ctx->dpb);
                     dpb_free(ctx->dpb);
                     ctx->dpb = make_dpb(ctx);
+                    mvc_set_base_dpb(ctx, ctx->dpb);
                 }
                 dpb_init(ctx->dpb, ctx->ps->sps);
 
@@ -220,7 +234,8 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
         case NAL_CODED_SLICE_DATA_PARTITION_A:
         case NAL_CODED_SLICE_DATA_PARTITION_B:
         case NAL_CODED_SLICE_DATA_PARTITION_C:
-        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE: {
+        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE:
+        case NAL_CODED_SLICE_EXTENSION: {
 
             profiler_start_frame(ctx->prf);
 
@@ -229,7 +244,7 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             read_curr_slice_header(nal_unit, ctx);
             SliceHeader *sh = ctx->curr_pic->sh;
 
-            if (ctx->cli_options->dump_info) {
+            if (ctx->cli_options->dump_info && ctx->dpb->view_idx == 0) { // TODO MVC: views in the info dump
                 write_dpb_status_json(ctx->dpb, ctx->curr_pic->json_payload);
                 write_slice_header_json(sh, ctx->curr_pic->json_payload);
             }
@@ -259,6 +274,7 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
                 slice->num_mbs + (int)sh->first_mb == slice->p_pic->num_mbs+1) { // end of picture
 
                 store_picture(ctx->dpb, ctx->curr_pic);
+                mvc_end_picture(ctx, ctx->curr_pic);
                 profiler_end_frame(ctx->prf);
             }
 
@@ -270,18 +286,8 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             return 0;
         }
 
-        /* MVC NAL units. Their headers are parsed in annexb.c (see nal_parse_header_extension()) but nothing
-         * consumes them yet: ignoring them leaves the base view, which is a plain AVC stream, and that is what
-         * the spec says a non-MVC decoder has to do (they must NOT go through the slice path:
-         * a non-base view slice would be decoded and output as an extra base view picture).
-         * TODO MVC: prefix NAL (14), coded slice extension (20) */
-        case NAL_PREFIX:
-        case NAL_CODED_SLICE_EXTENSION:
-            return 0;
-
         case NAL_SUBSET_SPS:
-            /* parsed and kept for the non-base views, but nothing uses it yet.
-             * It does not change the active SPS, and does not (re)initialize the DPB or the picture pool */
+            /* parsed and kept for the non-base views. It does not change the active SPS, and does not (re)initialize the DPB or the picture pool */
             decode_subset_sps(ctx);
             ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
             return 0;
@@ -340,7 +346,7 @@ int decoder_run(Undo264Context *ctx) {
             }
         }
 
-        dpb_flush(ctx->dpb);
+        mvc_flush_all(ctx);
         fflush(ctx->out_file);
 
 
@@ -351,7 +357,7 @@ int decoder_run(Undo264Context *ctx) {
     // error path: we arrive here after longjmp
     ctx->jmp_armed = 0;
     ctx->failed = 1;
-    dpb_flush(ctx->dpb);
+    mvc_flush_all(ctx);
 
     return ctx->err.code;
 }
@@ -378,6 +384,7 @@ void decoder_alloc_metadata(Undo264Context *ctx) {
 }
 
 void decoder_free(Undo264Context *ctx) {
+    mvc_free(ctx); // frees the DPBs of the other views first: they give their pictures back to the pool
     decoder_free_metadata(ctx);
     pic_pool_free(ctx->pool);
     free_cactx(ctx->cactx);
@@ -419,6 +426,9 @@ void decoder_free(Undo264Context *ctx) {
 
     if (ctx->cli_options->dump_frames && ctx->out_file)
         fclose(ctx->out_file);
+    for (int i = 1; i < MAX_MVC_VIEWS; i++) {
+        if (ctx->view_out_files[i]) fclose(ctx->view_out_files[i]);
+    }
 
     free(ctx->cli_options);
 

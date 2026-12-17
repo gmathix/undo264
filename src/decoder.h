@@ -28,6 +28,7 @@ typedef struct CLIOptions {
     bool dump_frames; // set to false when benchmarking
     bool dump_info;
     bool deblock;
+    bool all_views;   // MVC: decode and output all the views. Otherwise only the base view is decoded
 
     // those are only effective if undo264 is compiled with USE_NATIVE_ARCH set to ON, on an x86_64 architecture
     bool use_simd;
@@ -45,6 +46,7 @@ typedef struct Undo264Context {
     char *out_path;
     char *info_out_path;
     FILE *out_file;
+    FILE *view_out_files[MAX_MVC_VIEWS]; // [0] unused: the base view goes to out_file
     FILE *info_out_file;
 
     /* error handling */
@@ -82,6 +84,7 @@ typedef struct Undo264Context {
     struct Macroblock   *currMb;
     struct CLIOptions   *cli_options;
     struct NalUnit      *next_nal_unit;
+    struct MvcState     *mvc;
     struct BitReader    *nal_br;
 
 
@@ -160,7 +163,7 @@ typedef struct Undo264Context {
 
     // small buffers used for bS derivation
     int16_t  mv_cache          [2][48];
-    uint8_t  ref_cache         [2][24];
+    uint16_t ref_cache         [2][24]; // dpb_pic_id of the reference pictures, unique across views
     uint8_t  total_coeff_cache    [24];
 } Undo264Context ;
 

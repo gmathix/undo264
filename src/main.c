@@ -33,6 +33,9 @@ static void print_usage(void) {
         "   -i, --input <file>    input file to decode\n"
         "   -o, --output <file>   output YUV file to write to (output.yuv by default)\n"
         "   --dump-info <file>    dump stream info to <file>\n"
+        "   --all-views           MVC: decode all the views. The base view goes to the output file,\n"
+        "                         the others to files next to it (out.yuv -> out_view1.yuv, ...).\n"
+        "                         Without it only the base view is decoded\n"
         "   --monochrome          dump in grayscale format\n"
         "   --no-simd             disable all SIMD functions\n"
         "   --no-sse              disable SSE SIMD functions\n"
@@ -67,6 +70,8 @@ static int parse_options(int argc, char *argv[], Undo264Context *ctx) {
         } else if (!strcmp(arg, "--output") || !strcmp(arg, "-o")) {
             if (++i >= argc) { CLI_ERR("--output needs a value\n") }
             ctx->out_path = argv[i];
+        } else if (!strcmp(arg, "--all-views")) {
+            ctx->cli_options->all_views = true;
         } else if (!strcmp(arg, "--monochrome")) {
             ctx->cli_options->dump_monochrome = true;
         } else if (!strcmp(arg, "--no-simd")) {

@@ -392,6 +392,7 @@ static always_inline void derive_spatial_direct_mv(Macroblock *mb, int partIdx, 
         mvL1 = (MotionVector) {0, 0, 0};
 
         bool colZero = (ctx->dpb->refs[L1][1+0]->dpb_status == SHORT_TERM_REF) &&
+                       (ctx->dpb->refs[L1][1+0]->view_idx == ctx->curr_pic->view_idx) && /* not an inter-view reference */
                        (mvCol.ref_idx == 0) &&
                        (mvCol.x >= -1 && mvCol.x <= 1) &&
                        (mvCol.y >= -1 && mvCol.y <= 1);
