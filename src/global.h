@@ -180,6 +180,11 @@ char* blockType_to_string(int bt);
 extern char* profile_to_string(int profile);
 
 
+/* MVC limits of undo264. The syntax allows up to 1024 views, but a stream with more views than that
+ * is rejected as unsupported (a decoder can only decode the views that its DPB can hold anyway) */
+#define MAX_MVC_VIEWS       32
+#define MAX_INTER_VIEW_REFS 15  // num_{non_}anchor_refs_lX[i] <= Min(15, num_views_minus1)
+
 /* nal_units_header_mvc_extension(), 3 bytes following the NAL header byte of
  * NAL types 14 (prefix) and 20 (coded slice extension), when svc_extension_flag = 0 */
 typedef struct NalMvcExt {
