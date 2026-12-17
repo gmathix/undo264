@@ -305,6 +305,12 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
             if (b_slice) {
                 sh->num_ref_idx_l1_active_minus1 = read_ue(br);
             }
+            /* 7.4.3: 0 to 15 for the frame coding that undo264 decodes. The reference lists have room for
+             * one entry more than that, which the modification processes need */
+            DEC_CHECK(ctx, sh->num_ref_idx_l0_active_minus1 < MAX_NUM_REF_PICTURES &&
+                           sh->num_ref_idx_l1_active_minus1 < MAX_NUM_REF_PICTURES, UNDO_ERR_BITSTREAM,
+                "num_ref_idx_lX_active_minus1 out of range (0-%d): %u, %u", MAX_NUM_REF_PICTURES - 1,
+                sh->num_ref_idx_l0_active_minus1, sh->num_ref_idx_l1_active_minus1);
         } else {
             sh->num_ref_idx_l0_active_minus1 = pps->num_ref_idx_l0_default_active_minus1;
             sh->num_ref_idx_l1_active_minus1 = pps->num_ref_idx_l1_default_active_minus1;

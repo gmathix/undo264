@@ -400,6 +400,11 @@ int decode_pps(Undo264Context *ctx) {
 
     pps->num_ref_idx_l0_default_active_minus1      = read_ue(br);
     pps->num_ref_idx_l1_default_active_minus1      = read_ue(br);
+    /* 7.4.2.2: 0 to 31, and 0 to 15 for the frame coding that undo264 decodes (7.4.3) */
+    DEC_CHECK(ctx, pps->num_ref_idx_l0_default_active_minus1 < MAX_NUM_REF_PICTURES &&
+                   pps->num_ref_idx_l1_default_active_minus1 < MAX_NUM_REF_PICTURES, UNDO_ERR_BITSTREAM,
+        "num_ref_idx_lX_default_active_minus1 out of range (0-%d): %u, %u", MAX_NUM_REF_PICTURES - 1,
+        pps->num_ref_idx_l0_default_active_minus1, pps->num_ref_idx_l1_default_active_minus1);
     pps->weighted_pred_flag                        = read_u(br, 1);
     pps->weighted_bipred_idc                       = read_u(br, 2);
     pps->pic_init_qp_minus26                       = read_se(br);

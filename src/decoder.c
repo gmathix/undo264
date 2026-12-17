@@ -384,7 +384,11 @@ void decoder_alloc_metadata(Undo264Context *ctx) {
 }
 
 void decoder_free(Undo264Context *ctx) {
-    mvc_free(ctx); // frees the DPBs of the other views first: they give their pictures back to the pool
+    /* the DPBs go first, they give the pictures they still hold back to the pool. mvc_free() frees the DPBs
+     * of the non-base views and makes ctx->dpb the base view one again, whatever view was being decoded */
+    mvc_free(ctx);
+    dpb_free(ctx->dpb);
+
     decoder_free_metadata(ctx);
     pic_pool_free(ctx->pool);
     free_cactx(ctx->cactx);
@@ -421,8 +425,6 @@ void decoder_free(Undo264Context *ctx) {
     free(ctx->next_nal_unit);
     free(ctx->nal_br);
 
-
-    dpb_free(ctx->dpb);
 
     if (ctx->cli_options->dump_frames && ctx->out_file)
         fclose(ctx->out_file);
