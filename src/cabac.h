@@ -29,8 +29,8 @@ typedef struct CabacContext {
 
 
 
-CabacContext *make_cactx(Undo264Context *ctx);
-void free_cactx(CabacContext *cactx);
+CabacContext *make_cabac_ctx(Undo264Context *ctx);
+void free_cabac_ctx(CabacContext *cactx);
 
 
 
@@ -50,7 +50,7 @@ static always_inline int renorm(int bin, CabacContext *cactx, const Undo264Conte
 }
 
 static always_inline int cabac_get_bit(const Undo264Context *ctx, int ctxIdx) {
-    CabacContext *cactx = ctx->cactx;
+    CabacContext *cactx = ctx->cabac;
 
 
     int qCodIRangeIdx    = (cactx->codIRange >> 6) & 3;

@@ -71,7 +71,8 @@ typedef struct Undo264Context {
     int maxFrameNum;
     int maxLongTermFrameIdx;
 
-    struct CabacContext *cactx;
+    struct CabacContext *cabac;
+    struct CavlcContext *cavlc;
     struct DSPContext   *dsp;
     struct BitReader    *br;
     struct ParamSets    *ps;

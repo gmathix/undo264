@@ -106,6 +106,8 @@ void decoder_init(Undo264Context *ctx) {
 
     CabacContext *cactx = make_cactx(ctx);
     ctx->cactx = cactx;
+    CabacContext *cactx = make_cabac_ctx(ctx);
+    ctx->cabac = cactx;
 
     DSPContext *dsp_context = calloc_check(1, sizeof(DSPContext), ctx);
     ctx->dsp = dsp_context;
@@ -393,7 +395,8 @@ void decoder_free(Undo264Context *ctx) {
 
     decoder_free_metadata(ctx);
     pic_pool_free(ctx->pool);
-    free_cactx(ctx->cactx);
+    free_cabac_ctx(ctx->cabac);
+    free_cavlc_ctx(ctx->cavlc);
 
     #ifdef UNIX
         if (ctx->data_is_mapped)
