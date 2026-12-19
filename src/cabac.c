@@ -10,21 +10,30 @@
 #include "util/mbutil.h"
 
 
-int8_t p_state_idx[1024];
-int8_t val_mps[1024];
+const int8_t p_state_idx[1024];
+const int8_t val_mps[1024];
 
 
 
 
 CabacContext *make_cactx(Undo264Context *ctx) {
     CabacContext *cactx = calloc_check(1, sizeof(CabacContext), ctx);
+
+    cactx->p_state_idx = calloc_check(1024, sizeof(int8_t), ctx);
+    cactx->val_mps     = calloc_check(1024, sizeof(int8_t), ctx);
+
+    memcpy(cactx->p_state_idx, p_state_idx, sizeof(p_state_idx));
+    memcpy(cactx->val_mps, val_mps, sizeof(val_mps));
+
     return cactx;
 }
 void free_cactx(CabacContext *cactx) {
+    free(cactx->p_state_idx);
+    free(cactx->val_mps);
     free(cactx);
 }
 
-void cabac_init_ctx_vars(Slice *slice, int idc) {
+void cabac_init_ctx_vars(CabacContext *cactx, Slice *slice, int idc) {
     int qpy = slice->sh->pps->pic_init_qp + slice->sh->slice_qp_delta;
 
     for (int idx = 0; idx < 1024; idx++) {
@@ -41,12 +50,12 @@ void cabac_init_ctx_vars(Slice *slice, int idc) {
             valMPS = 1;
         }
 
-        p_state_idx[idx] = pStateIdx;
-        val_mps[idx] = valMPS;
+        cactx->p_state_idx[idx] = pStateIdx;
+        cactx->val_mps[idx] = valMPS;
     }
 
-    p_state_idx[276] = 63;
-    val_mps[276] = 0;
+    cactx->p_state_idx[276] = 63;
+    cactx->val_mps[276] = 0;
 }
 
 void cabac_init(const Undo264Context *ctx) {
@@ -54,7 +63,7 @@ void cabac_init(const Undo264Context *ctx) {
 
     int idc = IS_I_SLICE(slice->sh->slice_type) ? 0 : slice->sh->cabac_init_idc + 1;
 
-    cabac_init_ctx_vars(slice, idc);
+    cabac_init_ctx_vars(ctx->cactx, slice, idc);
     cabac_init_engine(ctx);
 }
 

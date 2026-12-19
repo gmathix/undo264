@@ -14,12 +14,15 @@ extern const int8_t  cabac_init_vars[4][1024][2];
 extern const int16_t range_tab_lps[64][4];
 extern const int8_t  trans_idx[2][64];
 
-extern int8_t p_state_idx[1024];
-extern int8_t val_mps[1024];
+extern const int8_t p_state_idx[1024];
+extern const int8_t val_mps[1024];
 
 typedef struct CabacContext {
     int16_t codIRange;
     int16_t codIOffset;
+
+    int8_t *p_state_idx;
+    int8_t *val_mps;
 } CabacContext ;
 
 
@@ -33,7 +36,7 @@ void free_cactx(CabacContext *cactx);
 
 
 void cabac_init(const Undo264Context *ctx);
-void cabac_init_ctx_vars(Slice *slice, int idc);
+void cabac_init_ctx_vars(CabacContext *cactx, Slice *slice, int idc);
 void cabac_init_engine(const Undo264Context *ctx);
 
 
@@ -50,9 +53,9 @@ static always_inline int cabac_get_bit(const Undo264Context *ctx, int ctxIdx) {
     CabacContext *cactx = ctx->cactx;
 
 
-    int qCodIRangeIdx = (cactx->codIRange >> 6) & 3;
-    int8_t pStateIdx = p_state_idx[ctxIdx];
-    int8_t valMPS = val_mps[ctxIdx];
+    int qCodIRangeIdx    = (cactx->codIRange >> 6) & 3;
+    int8_t  pStateIdx    = cactx->p_state_idx[ctxIdx];
+    int8_t  valMPS       = cactx->val_mps[ctxIdx];
     int16_t codIRangeLPS = range_tab_lps[pStateIdx][qCodIRangeIdx];
 
     cactx->codIRange -= codIRangeLPS;
@@ -65,12 +68,12 @@ static always_inline int cabac_get_bit(const Undo264Context *ctx, int ctxIdx) {
         cactx->codIOffset -= cactx->codIRange;
         cactx->codIRange = codIRangeLPS;
         if (pStateIdx == 0) {
-            val_mps[ctxIdx] = 1 - valMPS;
+            cactx->val_mps[ctxIdx] = 1 - valMPS;
         }
-        p_state_idx[ctxIdx] = trans_idx[1][pStateIdx];
+        cactx->p_state_idx[ctxIdx] = trans_idx[1][pStateIdx];
     } else {
         bin = valMPS;
-        p_state_idx[ctxIdx] = trans_idx[0][pStateIdx];
+        cactx->p_state_idx[ctxIdx] = trans_idx[0][pStateIdx];
     }
 
 
