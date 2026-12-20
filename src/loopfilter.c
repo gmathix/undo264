@@ -11,9 +11,9 @@
 #include "dsp_init.h"
 #include "mb.h"
 
-
 #include "util/mbutil.h"
 
+#include <pthread.h>
 
 const uint8_t alpha_table[52] = {
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
@@ -51,7 +51,7 @@ const uint8_t treshold_table[3][52] = {
 
 
 
-int tc0_tables_initialized = 0;
+static pthread_once_t tc0_tables_once = PTHREAD_ONCE_INIT;
 int8_t tc0_tables[256][52][16] __attribute__((aligned(16)));
 
 
@@ -423,10 +423,7 @@ void init_tc0_tables(void) {
 }
 
 void deblock_slice(Picture *pic, SliceHeader *sh, Undo264Context *ctx) {
-    if (!tc0_tables_initialized) {
-        init_tc0_tables();
-        tc0_tables_initialized = 1;
-    }
+    pthread_once(&tc0_tables_once, init_tc0_tables);
     for (unsigned i = sh->first_mb; i < sh->first_mb + ctx->current_slice->num_mbs; i++) {
         if (IS_INTRA(ctx->mb_metadata[i].mb_type)) {
             deblock_macroblock_intra(pic, sh, i, ctx);

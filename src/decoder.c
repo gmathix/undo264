@@ -52,12 +52,12 @@
 
 
 
-int debugging             = 0;
-int frame_debug           = -1;
-int frame_num_debug       = -1;
-int poc_debug             = -1;
-int mb_debug              = -1;
-int nb_frames_before_stop = -1;
+const int debugging             = 0;
+const int frame_debug           = -1;
+const int frame_num_debug       = -1;
+const int poc_debug             = -1;
+const int mb_debug              = -1;
+const int nb_frames_before_stop = -1;
 
 
 
@@ -104,8 +104,12 @@ Undo264Context *undo264_context_make(void) {
 void decoder_init(Undo264Context *ctx) {
     /* structs initialization */
 
-    CabacContext *cactx = make_cactx(ctx);
-    ctx->cactx = cactx;
+    CabacContext *cactx = make_cabac_ctx(ctx);
+    ctx->cabac = cactx;
+
+    CavlcContext *cavlc = make_cavlc(ctx);
+    ctx->cavlc = cavlc;
+    cavlc_init(ctx, cavlc);
 
     DSPContext *dsp_context = calloc_check(1, sizeof(DSPContext), ctx);
     ctx->dsp = dsp_context;
@@ -393,7 +397,8 @@ void decoder_free(Undo264Context *ctx) {
 
     decoder_free_metadata(ctx);
     pic_pool_free(ctx->pool);
-    free_cactx(ctx->cactx);
+    free_cabac_ctx(ctx->cabac);
+    free_cavlc_ctx(ctx->cavlc);
 
     #ifdef UNIX
         if (ctx->data_is_mapped)

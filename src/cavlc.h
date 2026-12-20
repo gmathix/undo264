@@ -10,6 +10,7 @@
 #include "global.h"
 #include "mb.h"
 #include "slice.h"
+#include "vlc.h"
 
 
 #define MAX_CODE_LENGTH   16
@@ -45,6 +46,30 @@ extern const uint16_t run_before_bits           [7][15];
 
 
 
+typedef struct CavlcContext {
+    int vlc_initialized;
+
+    MultiVLC coeff_token_vlc;
+    MultiVLC coeff_token_cr420_vlc;
+    MultiVLC coeff_token_cr422_vlc;
+
+    MultiVLC total_zeros_vlc;
+    MultiVLC total_zeros_cr420_vlc;
+    MultiVLC total_zeros_cr422_vlc;
+
+    MultiVLC run_before_vlc;
+
+    MultiVLC *nc_to_table[19];
+
+    int16_t level_val[64];
+    int16_t run_val[64];
+
+} CavlcContext;
+
+
+CavlcContext *make_cavlc(Undo264Context *ctx);
+void free_cavlc_ctx(CavlcContext *cavlc);
+void cavlc_init(Undo264Context *ctx, CavlcContext *cavlc);
 
 
 void  residual_block_cavlc (Macroblock *mb, int blkIdx, int iCbCr, int bt,

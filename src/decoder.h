@@ -71,7 +71,8 @@ typedef struct Undo264Context {
     int maxFrameNum;
     int maxLongTermFrameIdx;
 
-    struct CabacContext *cactx;
+    struct CabacContext *cabac;
+    struct CavlcContext *cavlc;
     struct DSPContext   *dsp;
     struct BitReader    *br;
     struct ParamSets    *ps;
@@ -86,6 +87,8 @@ typedef struct Undo264Context {
     struct NalUnit      *next_nal_unit;
     struct MvcState     *mvc;
     struct BitReader    *nal_br;
+
+
 
 
     bool pic_pool_initialized;
@@ -104,6 +107,8 @@ typedef struct Undo264Context {
 
     bool mb_metadata_initialized;
     int  num_mbs;
+    int  mb_width;
+    int  mb_height;
 
     struct MacroblockMetadata *mb_metadata;
     uint8_t (*total_coeffs)           [24]; // 16 values for luma, 4 values for Cb, 4 values for Cr
@@ -127,6 +132,17 @@ typedef struct Undo264Context {
         int chroma_weight[2][MAX_NUM_REF_PICTURES][2];
         int chroma_offset[2][MAX_NUM_REF_PICTURES][2];
     } wpred ;
+
+
+
+    struct {
+        int16_t blk_4x4_mb_neighbors        [16][4];
+        int8_t  blk_4x4_neighbor_idx        [16][4];
+        int8_t  blk_4x4_neighbor_coords  [16][4][2];
+        int16_t blk_2x2_mb_neighbors         [4][4];
+        int8_t  blk_2x2_neighbor_idx         [4][4];
+        int8_t  blk_2x2_neighbor_coords   [4][4][2];
+    } blk_off ;
 
 
 

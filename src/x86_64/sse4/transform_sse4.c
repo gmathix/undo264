@@ -265,7 +265,7 @@ static void scaling_residual_4x4_rshift_min_sse(int qp, __m128i *r01, __m128i *r
 }
 
 void transform_luma_4x4_sse(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-      static int16_t c[4][4];
+      int16_t c[4][4];
 
       int stride = mb->p_pic->widthY;
 
@@ -296,8 +296,8 @@ void transform_luma_4x4_sse(Macroblock *mb, int blkIdx, const Undo264Context *ct
 
 
 void transform_luma_8x8_sse(Macroblock *mb, int i8x8, const Undo264Context *ctx) {
-      static int16_t c[8][8];
-      static int16_t d[8][8];
+      int16_t c[8][8];
+      int16_t d[8][8];
 
       int stride = mb->p_pic->widthY;
 
@@ -320,11 +320,11 @@ void transform_luma_8x8_sse(Macroblock *mb, int i8x8, const Undo264Context *ctx)
 
 
 void transform_luma_16x16_sse(Macroblock *mb, const Undo264Context *ctx) {
-      static int16_t c[4][4];
+      int16_t c[4][4];
       inverse_4x4_coeff_scaling_scan(mb->residuals.luma_16x16_DC, c);
 
-      static int32_t dcY[4][4];
-      static int32_t temp[4][4];
+      int32_t dcY[4][4];
+      int32_t temp[4][4];
 
       int qp = mb->QPY;
 
@@ -419,7 +419,7 @@ void transform_chroma_sse(Macroblock *mb, const Undo264Context *ctx) {
                   }
 
 
-                  static int16_t coeffs[4][4];
+                  int16_t coeffs[4][4];
                   memset(coeffs, 0, sizeof coeffs);
 
                   int stride = mb->p_pic->widthC;

@@ -134,13 +134,13 @@ int CAFUNC(read_I_mb_type,
         // maxBinIdx=6 ctxIdxOffset=3 for I slice
         // maxBinIdx=5 ctxIdxOffset=17 for P slice
         // maxBinIdx=5 ctxIdxOffset=32 for B slice
-        static int ctxIdxIncI[7]  = {0, 0, 3, 4, 5, 6, 7};
-        static int ctxIdxIncPB[7] = {0, 0, 1, 2, 2, 3, 3};
+        int8_t ctxIdxIncI[7]  = {0, 0, 3, 4, 5, 6, 7};
+        int8_t ctxIdxIncPB[7] = {0, 0, 1, 2, 2, 3, 3};
         if (ctxIdx == 3) { // I slice, needs computed ctxIdxInc for first bin
             ctxIdxIncI[0] = (mb->has_mb_a && !IS_INTRANxN(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_a_off])) +
                         (mb->has_mb_b && !IS_INTRANxN(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_b_off]));
         }
-        int *ctxIdxInc = ctxIdx == 3 ? ctxIdxIncI : ctxIdxIncPB;
+        int8_t *ctxIdxInc = ctxIdx == 3 ? ctxIdxIncI : ctxIdxIncPB;
 
         int mb_type;
         if (!cabac_get_bit(ctx, ctxIdx + ctxIdxInc[0])) { // I_4x4
@@ -323,7 +323,7 @@ int CAFUNC(read_ref_idx,
 
         int ref_idx = 0;
         long str = 0;
-        static int ctxIdxInc[16] = {0, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5};
+        int8_t ctxIdxInc[16] = {0, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5};
 
         Neighbors n = derive_neighbors_4x4(mb, pos4x4, ctx);
 
@@ -384,7 +384,7 @@ int CAFUNC(read_mvd,
     Macroblock *mb, int list, int xy, int pos4x4, const Undo264Context *ctx) {
 
     #if CABAC
-        static int ctxIdxInc[9] = {0, 3, 4, 5, 6, 6, 6, 6, 6};
+        int8_t ctxIdxInc[9] = {0, 3, 4, 5, 6, 6, 6, 6, 6};
         int mvd = 0;
         long str = 0;
 
@@ -457,7 +457,7 @@ int CAFUNC(read_intra_chroma_pred_mode,
                     !IS_PCM(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_a_off]) && ctx->mb_metadata[mb->mbAddr + mb->mb_a_off].intra_chroma_pred_mode != 0) +
                   (mb->has_mb_b && !IS_INTER(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_b_off]) &&
                     !IS_PCM(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_b_off]) && ctx->mb_metadata[mb->mbAddr + mb->mb_b_off].intra_chroma_pred_mode != 0);
-        static int incs[3] = {3, 3, 3};
+        int8_t incs[3] = {3, 3, 3};
         incs[0] = inc;
         while (str += str + cabac_get_bit(ctx, 64 + incs[intra_chroma_pred_mode]),
                (str & 1) && str != 7) {
@@ -497,7 +497,7 @@ int CAFUNC(read_coded_block_pattern,
 
         int cbp_chroma = 0;
         long str = 0;
-        static int ctxIdxInc[2];
+        int8_t ctxIdxInc[2];
         if (sh->sps->chroma_format_idc != 0) {
             inc = ((mb->has_mb_a && IS_PCM(metaA.mb_type)) ||
                   ((mb->has_mb_a && !IS_SKIP(metaA.mb_type) &&
@@ -539,7 +539,7 @@ int CAFUNC(read_mb_qp_delta,
                     (IS_PCM(prevMeta.mb_type)) ||
                     (!IS_INTRA16x16(prevMeta.mb_type) && prevMeta.cbp_chroma == 0 && prevMeta.cbp_luma == 0) ||
                     (prevMeta.mb_qp_delta == 0));
-        static int incs[3] = {0, 2, 3};
+        int8_t incs[3] = {0, 2, 3};
         incs[0] = inc;
         while (str += str + cabac_get_bit(ctx, 60 + incs[_clip3(0, 2, val)]),
                str & 1) {

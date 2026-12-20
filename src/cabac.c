@@ -10,21 +10,30 @@
 #include "util/mbutil.h"
 
 
-int8_t p_state_idx[1024];
-int8_t val_mps[1024];
+const int8_t p_state_idx[1024];
+const int8_t val_mps[1024];
 
 
 
 
-CabacContext *make_cactx(Undo264Context *ctx) {
+CabacContext *make_cabac_ctx(Undo264Context *ctx) {
     CabacContext *cactx = calloc_check(1, sizeof(CabacContext), ctx);
+
+    cactx->p_state_idx = calloc_check(1024, sizeof(int8_t), ctx);
+    cactx->val_mps     = calloc_check(1024, sizeof(int8_t), ctx);
+
+    memcpy(cactx->p_state_idx, p_state_idx, sizeof(p_state_idx));
+    memcpy(cactx->val_mps, val_mps, sizeof(val_mps));
+
     return cactx;
 }
-void free_cactx(CabacContext *cactx) {
+void free_cabac_ctx(CabacContext *cactx) {
+    free(cactx->p_state_idx);
+    free(cactx->val_mps);
     free(cactx);
 }
 
-void cabac_init_ctx_vars(Slice *slice, int idc) {
+void cabac_init_ctx_vars(CabacContext *cactx, Slice *slice, int idc) {
     int qpy = slice->sh->pps->pic_init_qp + slice->sh->slice_qp_delta;
 
     for (int idx = 0; idx < 1024; idx++) {
@@ -41,12 +50,12 @@ void cabac_init_ctx_vars(Slice *slice, int idc) {
             valMPS = 1;
         }
 
-        p_state_idx[idx] = pStateIdx;
-        val_mps[idx] = valMPS;
+        cactx->p_state_idx[idx] = pStateIdx;
+        cactx->val_mps[idx] = valMPS;
     }
 
-    p_state_idx[276] = 63;
-    val_mps[276] = 0;
+    cactx->p_state_idx[276] = 63;
+    cactx->val_mps[276] = 0;
 }
 
 void cabac_init(const Undo264Context *ctx) {
@@ -54,20 +63,20 @@ void cabac_init(const Undo264Context *ctx) {
 
     int idc = IS_I_SLICE(slice->sh->slice_type) ? 0 : slice->sh->cabac_init_idc + 1;
 
-    cabac_init_ctx_vars(slice, idc);
+    cabac_init_ctx_vars(ctx->cabac, slice, idc);
     cabac_init_engine(ctx);
 }
 
 void cabac_init_engine(const Undo264Context *ctx) {
-    ctx->cactx->codIRange       = 510;
-    ctx->cactx->codIOffset      = (int16_t) read_u(ctx->br, 9);
+    ctx->cabac->codIRange       = 510;
+    ctx->cabac->codIOffset      = (int16_t) read_u(ctx->br, 9);
 }
 
 
 
 
 int cabac_get_bit_term(const Undo264Context *ctx) {
-    CabacContext *cactx = ctx->cactx;
+    CabacContext *cactx = ctx->cabac;
 
     cactx->codIRange -= 2;
 
@@ -87,7 +96,7 @@ int cabac_get_bit_term(const Undo264Context *ctx) {
 }
 
 int cabac_get_bit_bypass(const Undo264Context *ctx) {
-    CabacContext *cactx = ctx->cactx;
+    CabacContext *cactx = ctx->cabac;
 
     cactx->codIOffset = (cactx->codIOffset << 1) | read_u(ctx->br, 1);
     if (cactx->codIOffset >= cactx->codIRange) {
@@ -287,16 +296,12 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
     }
     memset(coeffLevel, 0, maxNumCoeff * sizeof(int16_t));
 
-    // fine as long as the decoder is not multithreaded
-    static int8_t  significant_coeff_flag[64];
-    static int8_t  last_significant_coeff_flag[64];
-    static int16_t coeff_abs_level[64];
-    static int8_t  coeff_sign_flag[64];
+
+    int8_t significant_coeff_flag[64];
 
     int numDecodAbsEq1 = 0;
     int numDecodAbsGt1 = 0;
 
-    debugging = 1;
 
     if (codedBlockFlag) {
         int numCoeff = endIdx + 1;
@@ -304,26 +309,27 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
         while (i < numCoeff - 1) {
             significant_coeff_flag[i] = read_significant_coeff_flag(i, blockType, ctx);
             if (significant_coeff_flag[i]) {
-                last_significant_coeff_flag[i] = read_last_significant_coeff_flag(i, blockType, ctx);
-                if (last_significant_coeff_flag[i]) {
+                int8_t last_significant_coeff_flag = read_last_significant_coeff_flag(i, blockType, ctx);
+                if (last_significant_coeff_flag) {
                     numCoeff = i + 1;
                 }
             }
             i++;
         }
 
-        coeff_abs_level[numCoeff - 1] = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-        coeff_sign_flag[numCoeff - 1] = read_coeff_sign_flag(ctx);
-        coeffLevel[numCoeff - 1] = coeff_abs_level[numCoeff - 1] * (1 - 2*coeff_sign_flag[numCoeff - 1]);
-        numDecodAbsEq1 += coeff_abs_level[numCoeff-1] == 1;
-        numDecodAbsGt1 += coeff_abs_level[numCoeff-1] > 1;
+        int coeff_abs_level, coeff_sign_flag;
+        coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
+        coeff_sign_flag = read_coeff_sign_flag(ctx);
+        coeffLevel[numCoeff - 1] = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
+        numDecodAbsEq1 += coeff_abs_level == 1;
+        numDecodAbsGt1 += coeff_abs_level > 1;
         for (int i = numCoeff - 2; i >= startIdx; i--) {
             if (significant_coeff_flag[i]) {
-                coeff_abs_level[i] = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-                coeff_sign_flag[i] = read_coeff_sign_flag(ctx);
-                coeffLevel[i] = coeff_abs_level[i] * (1 - 2*coeff_sign_flag[i]);
-                numDecodAbsEq1 += coeff_abs_level[i] == 1;
-                numDecodAbsGt1 += coeff_abs_level[i] > 1;
+                coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
+                coeff_sign_flag = read_coeff_sign_flag(ctx);
+                coeffLevel[i]   = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
+                numDecodAbsEq1 += coeff_abs_level == 1;
+                numDecodAbsGt1 += coeff_abs_level > 1;
             }
         }
     }
