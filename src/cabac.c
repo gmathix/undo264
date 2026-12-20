@@ -296,16 +296,12 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
     }
     memset(coeffLevel, 0, maxNumCoeff * sizeof(int16_t));
 
-    // fine as long as the decoder is not multithreaded
-    static int8_t  significant_coeff_flag[64];
-    static int8_t  last_significant_coeff_flag[64];
-    static int16_t coeff_abs_level[64];
-    static int8_t  coeff_sign_flag[64];
+
+    int8_t significant_coeff_flag[64];
 
     int numDecodAbsEq1 = 0;
     int numDecodAbsGt1 = 0;
 
-    debugging = 1;
 
     if (codedBlockFlag) {
         int numCoeff = endIdx + 1;
@@ -313,26 +309,27 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
         while (i < numCoeff - 1) {
             significant_coeff_flag[i] = read_significant_coeff_flag(i, blockType, ctx);
             if (significant_coeff_flag[i]) {
-                last_significant_coeff_flag[i] = read_last_significant_coeff_flag(i, blockType, ctx);
-                if (last_significant_coeff_flag[i]) {
+                int8_t last_significant_coeff_flag = read_last_significant_coeff_flag(i, blockType, ctx);
+                if (last_significant_coeff_flag) {
                     numCoeff = i + 1;
                 }
             }
             i++;
         }
 
-        coeff_abs_level[numCoeff - 1] = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-        coeff_sign_flag[numCoeff - 1] = read_coeff_sign_flag(ctx);
-        coeffLevel[numCoeff - 1] = coeff_abs_level[numCoeff - 1] * (1 - 2*coeff_sign_flag[numCoeff - 1]);
-        numDecodAbsEq1 += coeff_abs_level[numCoeff-1] == 1;
-        numDecodAbsGt1 += coeff_abs_level[numCoeff-1] > 1;
+        int coeff_abs_level, coeff_sign_flag;
+        coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
+        coeff_sign_flag = read_coeff_sign_flag(ctx);
+        coeffLevel[numCoeff - 1] = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
+        numDecodAbsEq1 += coeff_abs_level == 1;
+        numDecodAbsGt1 += coeff_abs_level > 1;
         for (int i = numCoeff - 2; i >= startIdx; i--) {
             if (significant_coeff_flag[i]) {
-                coeff_abs_level[i] = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-                coeff_sign_flag[i] = read_coeff_sign_flag(ctx);
-                coeffLevel[i] = coeff_abs_level[i] * (1 - 2*coeff_sign_flag[i]);
-                numDecodAbsEq1 += coeff_abs_level[i] == 1;
-                numDecodAbsGt1 += coeff_abs_level[i] > 1;
+                coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
+                coeff_sign_flag = read_coeff_sign_flag(ctx);
+                coeffLevel[i]   = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
+                numDecodAbsEq1 += coeff_abs_level == 1;
+                numDecodAbsGt1 += coeff_abs_level > 1;
             }
         }
     }
