@@ -104,7 +104,7 @@ set(UNDO264_SOURCES
         src/annexb.c
         src/error.c
         src/ps.c
-        src/decoder.c
+        src/undo264.c
         src/mb.c
         src/cavlc.c
         src/vlc.c

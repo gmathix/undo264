@@ -5,7 +5,7 @@
 
 #include "annexb.h"
 
-#include "decoder.h"
+#include "undo264_internal.h"
 #include "global.h"
 #include "util/expgolomb.h"
 

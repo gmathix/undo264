@@ -8,7 +8,7 @@
 
 #include "global.h"
 
-#include "decoder.h"
+#include "undo264_internal.h"
 #include "ps.h"
 
 /* how a picture of the DPB is marked (8.2.5), the dpb_status field of Picture below */

@@ -10,7 +10,7 @@
 
 #include "global.h"
 
-#include "decoder.h"
+#include "undo264_internal.h"
 #include "slice.h"
 #include "picture.h"
 

@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "decoder.h"
+#include "undo264_internal.h"
 
 extern int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {
     Undo264Context *ctx = undo264_context_make();

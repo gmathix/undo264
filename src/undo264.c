@@ -6,7 +6,8 @@
 
 #include "util/dump_info.h"
 
-#include "decoder.h"
+#include "undo264_internal.h"
+#include "../include/undo264.h"
 
 #include "annexb.h"
 #include "dequant.h"

@@ -8,7 +8,7 @@
 #include <string.h>
 #include <stdbool.h>
 
-#include "decoder.h"
+#include "undo264_internal.h"
 
 #ifdef UNIX
 #include <unistd.h>

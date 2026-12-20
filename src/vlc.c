@@ -5,7 +5,7 @@
 
 #include "vlc.h"
 
-#include "decoder.h"
+#include "undo264_internal.h"
 
 
 
