@@ -109,6 +109,10 @@ void decoder_init(Undo264Context *ctx) {
     CabacContext *cactx = make_cabac_ctx(ctx);
     ctx->cabac = cactx;
 
+    CavlcContext *cavlc = make_cavlc(ctx);
+    ctx->cavlc = cavlc;
+    cavlc_init(ctx, cavlc);
+
     DSPContext *dsp_context = calloc_check(1, sizeof(DSPContext), ctx);
     ctx->dsp = dsp_context;
     dsp_init(ctx);

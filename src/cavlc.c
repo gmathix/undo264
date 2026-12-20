@@ -72,8 +72,26 @@ const uint16_t coeff_token_bits[4][62]={
     }
 };
 
-static uint16_t total_coeffs[62];
-static uint16_t trailing_ones[62];
+
+
+const uint16_t total_coeffs[62] = {
+     0, 1, 1, 2, 2, 2, 3, 3,
+     3, 3, 4, 4, 4, 4, 5, 5,
+     5, 5, 6, 6, 6, 6, 7, 7,
+     7, 7, 8, 8, 8, 8, 9, 9,
+     9, 9,10,10,10,10,11,11,
+    11,11,12,12,12,12,13,13,
+    13,13,14,14,14,14,15,15,
+    15,15,16,16,16,16,
+};
+const uint16_t trailing_ones[62] = {
+    0,0,1,0,1,2,0,1,2,3,
+    0,1,2,3,0,1,2,3,0,1,
+    2,3,0,1,2,3,0,1,2,3,
+    0,1,2,3,0,1,2,3,0,1,
+    2,3,0,1,2,3,0,1,2,3,
+    0,1,2,3,0,1,2,3,0,1,2,3
+};
 
 const uint16_t coeff_token_cr420_lengths[14] = {
      2,
@@ -193,100 +211,72 @@ const uint16_t run_before_bits[7][15]={
     {7,6,5,4,3,2,1,1,1,1,1,1,1,1,1},
 };
 
-
-
-
-
-
-static int vlc_initialized = 0;
-
-static MultiVLC coeff_token_vlc;
-static MultiVLC coeff_token_cr420_vlc;
-static MultiVLC coeff_token_cr422_vlc;
-
-static MultiVLC total_zeros_vlc;
-static MultiVLC total_zeros_cr420_vlc;
-static MultiVLC total_zeros_cr422_vlc;
-
-static MultiVLC run_before_vlc;
-
-
-
-static const uint8_t nc_to_index[19] = {
+const uint8_t nc_to_index[19] = {
     0,0,0,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3,3
 };
 
-static const MultiVLC *nc_to_table[19] = {
-    /*   -2 */ &coeff_token_cr422_vlc,
-    /*   -1 */ &coeff_token_cr420_vlc,
-    /* >= 0 */ &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc,
-               &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc,
-               &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc,
-               &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc, &coeff_token_vlc,
-               &coeff_token_vlc
-};
 
 
 
-void init_vlc_tables(Undo264Context *ctx) {
-    coeff_token_vlc = make_mutli_vlc(4, ctx);
+CavlcContext *make_cavlc(Undo264Context *ctx) {
+    CavlcContext *cavlc = calloc_check(1, sizeof(CavlcContext), ctx);
+    return cavlc;
+}
+
+void free_cavlc_ctx(CavlcContext *cavlc) {
+    free(cavlc);
+}
+
+void cavlc_init(Undo264Context *ctx, CavlcContext *cavlc) {
+    cavlc->coeff_token_vlc = make_mutli_vlc(4, ctx);
     for (int i = 0; i < 4; i++) {
-        set_vlc_table(&coeff_token_vlc, i,
+        set_vlc_table(&cavlc->coeff_token_vlc, i,
             coeff_token_lengths[i], coeff_token_bits[i],
             62, MAX_COEFF_TOKEN_BITS, ctx);
     }
 
 
-    total_zeros_vlc = make_mutli_vlc(15, ctx);
+    cavlc->total_zeros_vlc = make_mutli_vlc(15, ctx);
     for (int i = 0; i < 15; i++) {
-        set_vlc_table(&total_zeros_vlc, i,
+        set_vlc_table(&cavlc->total_zeros_vlc, i,
             total_zeros_lengths[i], total_zeros_bits[i],
             16, MAX_TOTAL_ZEROS_BITS, ctx);
     }
 
-    total_zeros_cr420_vlc = make_mutli_vlc(3, ctx);
+    cavlc->total_zeros_cr420_vlc = make_mutli_vlc(3, ctx);
     for (int i = 0; i < 3; i++) {
-        set_vlc_table(&total_zeros_cr420_vlc, i,
+        set_vlc_table(&cavlc->total_zeros_cr420_vlc, i,
             total_zeros_cr420_lengths[i], total_zeros_cr420_bits[i],
             4, MAX_TOTAL_ZEROS_BITS, ctx);
     }
 
-    total_zeros_cr422_vlc = make_mutli_vlc(7, ctx);
+    cavlc->total_zeros_cr422_vlc = make_mutli_vlc(7, ctx);
     for (int i = 0; i < 7; i++) {
-        set_vlc_table(&total_zeros_cr422_vlc, i,
+        set_vlc_table(&cavlc->total_zeros_cr422_vlc, i,
             total_zeros_cr422_lengths[i], total_zeros_cr422_bits[i],
             8, MAX_TOTAL_ZEROS_BITS, ctx);
     }
 
-    coeff_token_cr420_vlc = make_mutli_vlc(1, ctx);
-    set_vlc_table(&coeff_token_cr420_vlc, 0,
+    cavlc->coeff_token_cr420_vlc = make_mutli_vlc(1, ctx);
+    set_vlc_table(&cavlc->coeff_token_cr420_vlc, 0,
         coeff_token_cr420_lengths, coeff_token_cr420_bits,
         14, MAX_COEFF_TOKEN_BITS, ctx);
 
-    coeff_token_cr422_vlc = make_mutli_vlc(1, ctx);
-    set_vlc_table(&coeff_token_cr422_vlc, 0,
+    cavlc->coeff_token_cr422_vlc = make_mutli_vlc(1, ctx);
+    set_vlc_table(&cavlc->coeff_token_cr422_vlc, 0,
         coeff_token_cr422_lengths, coeff_token_cr422_bits,
         30, MAX_COEFF_TOKEN_BITS, ctx);
 
-    run_before_vlc = make_mutli_vlc(7, ctx);
+    cavlc->run_before_vlc = make_mutli_vlc(7, ctx);
     for (int i = 0; i < 7; i++) {
-        set_vlc_table(&run_before_vlc, i,
+        set_vlc_table(&cavlc->run_before_vlc, i,
             run_before_lengths[i], run_before_bits[i],
             15, MAX_RUN_BEFORE_BITS, ctx);
     }
 
-
-
-    total_coeffs[0]=0; total_coeffs[1]=1; total_coeffs[2]=1;
-    total_coeffs[3]=2; total_coeffs[4]=2; total_coeffs[5]=2;
-    for (int i = 0; i < 56; i++) total_coeffs[i+6] = 3+i/4;
-
-    trailing_ones[0]=0; trailing_ones[1]=0; trailing_ones[2]=1;
-    trailing_ones[3]=0; trailing_ones[4]=1; trailing_ones[5]=2;
-    for (int i = 0; i < 56; i++) trailing_ones[i+6] = i%4;
-
-
-    vlc_initialized = 1;
+    cavlc->nc_to_table[0] = &cavlc->coeff_token_cr422_vlc;
+    cavlc->nc_to_table[1] = &cavlc->coeff_token_cr420_vlc;
+    for (int i = 2; i < 19; i++) cavlc->nc_to_table[i] = &cavlc->coeff_token_vlc;
 }
 
 /* 7.3.5.3.2 */
@@ -294,9 +284,7 @@ void residual_block_cavlc(Macroblock *mb, int blkIdx, int iCbCr, int bt, int16_t
                           int startIdx, int endIdx, int maxNumCoeff, bool isLuma,
     SliceHeader *sh, Undo264Context *ctx) {
 
-    if (!vlc_initialized) {
-        init_vlc_tables(ctx);
-    }
+    CavlcContext *cavlc = ctx->cavlc;
 
     memset(coeffLevel, 0, maxNumCoeff * sizeof(int16_t));
 
@@ -306,15 +294,12 @@ void residual_block_cavlc(Macroblock *mb, int blkIdx, int iCbCr, int bt, int16_t
     int nC;
     coeff_token(mb, blkIdx, iCbCr, bt, isLuma, &totalCoeff, &trailingOnes, &nC, sh, ctx);
 
-    static int16_t levelVal[64];
-    static int16_t runVal[64];
-
     if (totalCoeff > 0) {
-        parse_level(levelVal, totalCoeff, trailingOnes, ctx);
+        parse_level(cavlc->level_val, totalCoeff, trailingOnes, ctx);
 
-        parse_run(runVal, totalCoeff, maxNumCoeff, startIdx, endIdx, ctx);
+        parse_run(cavlc->run_val, totalCoeff, maxNumCoeff, startIdx, endIdx, ctx);
 
-        reconstruct(levelVal, runVal, coeffLevel, startIdx, totalCoeff);
+        reconstruct(cavlc->level_val, cavlc->run_val, coeffLevel, startIdx, totalCoeff);
     }
 }
 
@@ -322,6 +307,7 @@ void residual_block_cavlc(Macroblock *mb, int blkIdx, int iCbCr, int bt, int16_t
 void coeff_token(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, bool isLuma,
                  int *totalCoeff, int *trailingOnes, int *nC,
                  SliceHeader *sh, const Undo264Context *ctx) {
+    CavlcContext *cavlc = ctx->cavlc;
 
     if (blockType == CHROMA_DC_LEVEL) *nC = sh->sps->chroma_format_idc * -1;
 
@@ -351,7 +337,7 @@ void coeff_token(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, boo
         else *nC = n.a.av*nA + n.b.av * nB;
     }
 
-    int sym = get_vlc(nc_to_table[*nC + 2], nc_to_index[*nC + 2], ctx->br);
+    int sym = get_vlc(cavlc->nc_to_table[*nC + 2], nc_to_index[*nC + 2], ctx->br);
 
     *totalCoeff = total_coeffs[sym];
     *trailingOnes = trailing_ones[sym];
@@ -425,6 +411,7 @@ void parse_level(int16_t levelVal[], int totalCoeff, int trailingOnes, const Und
 void parse_run(int16_t runVal[], int totalCoeff, int maxNumCoeff, int startIdx, int endIdx, const Undo264Context *ctx) {
     BitReader *br = ctx->br;
 
+    CavlcContext *cavlc = ctx->cavlc;
 
     int16_t zerosLeft;
 
@@ -432,12 +419,12 @@ void parse_run(int16_t runVal[], int totalCoeff, int maxNumCoeff, int startIdx, 
         MultiVLC table;
         if (maxNumCoeff <= 8) {
             if (maxNumCoeff == 4) {
-                table = total_zeros_cr420_vlc;
+                table = cavlc->total_zeros_cr420_vlc;
             } else {
-                table = total_zeros_cr422_vlc;
+                table = cavlc->total_zeros_cr422_vlc;
             }
         } else {
-            table = total_zeros_vlc;
+            table = cavlc->total_zeros_vlc;
         }
         zerosLeft = (int16_t)get_vlc(&table, totalCoeff-1, br);
     } else {
@@ -447,7 +434,7 @@ void parse_run(int16_t runVal[], int totalCoeff, int maxNumCoeff, int startIdx, 
     for (int i = 0; i < totalCoeff-1; i++) {
         if (zerosLeft > 0) {
             int idx = zerosLeft > 6 ? 6 : zerosLeft-1;
-            uint16_t run_before = get_vlc(&run_before_vlc, idx, br);
+            uint16_t run_before = get_vlc(&cavlc->run_before_vlc, idx, br);
             runVal[i] = (int16_t)run_before;
         } else {
             runVal[i] = 0;
