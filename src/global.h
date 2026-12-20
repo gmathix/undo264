@@ -44,12 +44,12 @@
 
 
 
-extern int debugging;
-extern int frame_debug;
-extern int mb_debug;
-extern int nb_frames_before_stop;
-extern int frame_num_debug;
-extern int poc_debug;
+extern const int debugging;
+extern const int frame_debug;
+extern const int mb_debug;
+extern const int nb_frames_before_stop;
+extern const int frame_num_debug;
+extern const int poc_debug;
 
 
 
