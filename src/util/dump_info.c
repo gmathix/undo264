@@ -18,7 +18,7 @@
 
 
 
-static const char *mb_types_code[] = {
+static const char *const mb_types_code[] = {
     "Intra 4x4",
     "Intra 8x8",
     "Intra 16x16",
@@ -44,7 +44,7 @@ static int mb_type_to_code(int type) {
     return -1;
 }
 
-static const char *sub_mb_types_code[] = {
+static const char *const sub_mb_types_code[] = {
     "Direct",
     "8x8",
     "8x4",
@@ -60,7 +60,7 @@ static int sub_mb_type_to_code(int type) {
     return -1;
 }
 
-static const char *intra_pred_4x4_8x8_mode_code[] = {
+static const char *const intra_pred_4x4_8x8_mode_code[] = {
     "Vertical",
     "Horizontal",
     "DC",
@@ -71,13 +71,13 @@ static const char *intra_pred_4x4_8x8_mode_code[] = {
     "Vertical left",
     "Horizontal up"
 };
-static const char *intra_pred_16x16_mode_code[] = {
+static const char *const intra_pred_16x16_mode_code[] = {
     "Vertical",
     "Horizontal",
     "DC",
     "Plane"
 };
-static const char *intra_pred_chroma_mode_code[] = {
+static const char *const intra_pred_chroma_mode_code[] = {
     "DC",
     "Horizontal",
     "Vertical",
@@ -157,7 +157,7 @@ void free_picture_json_payload(PictureJSONPayload *payload) {
 
 /* header records: info, SPS, PPS */
 
-static void put_string_array(StrBuf *sb, const char *key, const char **names, size_t n) {
+static void put_string_array(StrBuf *sb, const char *key, const char *const *names, size_t n) {
     sb_open(sb, key, '[');
     for (size_t i = 0; i < n; i++)
         sb_val_str(sb, names[i]);
