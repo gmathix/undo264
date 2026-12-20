@@ -133,8 +133,8 @@ static always_inline void idct_8x8(int16_t d[8][8], uint8_t *dst, int stride, in
 
 
 void transform_luma_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-      static int16_t c[4][4];
-      static int16_t d[4][4];
+      int16_t c[4][4];
+      int16_t d[4][4];
 
       int stride = mb->p_pic->widthY;
 
@@ -159,8 +159,8 @@ void transform_luma_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
 
 
 void transform_luma_8x8(Macroblock *mb, int i8x8, const Undo264Context *ctx) {
-      static int16_t c[8][8];
-      static int16_t d[8][8];
+      int16_t c[8][8];
+      int16_t d[8][8];
 
       int stride = mb->p_pic->widthY;
 
@@ -183,11 +183,11 @@ void transform_luma_8x8(Macroblock *mb, int i8x8, const Undo264Context *ctx) {
 }
 
 void transform_luma_16x16(Macroblock *mb, const Undo264Context *ctx) {
-      static int16_t c[4][4];
+      int16_t c[4][4];
       inverse_4x4_coeff_scaling_scan(mb->residuals.luma_16x16_DC, c);
 
-      static int32_t dcY[4][4];
-      static int32_t temp[4][4];
+      int32_t dcY[4][4];
+      int32_t temp[4][4];
 
       int qp = mb->QPY;
 
@@ -215,7 +215,7 @@ void transform_luma_16x16(Macroblock *mb, const Undo264Context *ctx) {
       int16_t (*scale) [4] = ctx->levelScale4x4[scaleIndex][qp];
 
       /* scaling & transform */
-      static int16_t d[4][4];
+      int16_t d[4][4];
       int stride = mb->p_pic->widthY;
       for (int i = 0; i < 16; i++) {
             if (mb->residuals.cbp_luma != 0) {
@@ -276,10 +276,10 @@ void transform_chroma(Macroblock *mb, const Undo264Context *ctx) {
                   }
 
 
-                  static int16_t  d[4][4];
+                  int16_t  d[4][4];
                   int stride = mb->p_pic->widthC;
                   for (int i4x4 = 0; i4x4 < nbCr4x4; i4x4++) {
-                        static int16_t c[4][4];
+                        int16_t c[4][4];
                         inverse_4x4_coeff_scaling_scan_dc(mb->residuals.chroma_AC[iCbCr][i4x4], dcC[i4x4>>1][i4x4&1], c);
 
                         int16_t (*scale) [4] = ctx->levelScale4x4[scaleIndex][qp];
