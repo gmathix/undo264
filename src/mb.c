@@ -153,7 +153,7 @@ const int luma_location_diff[4][2] = {
 
 
 // macroblock neighbors for each 4x4 block in 4x4 grid
-int16_t blk_4x4_mb_neighbors[16][4] = {
+const int16_t blk_4x4_mb_neighbors[16][4] = {
     //  1 = right macroblock    0 = current macroblock    -1 = A neighbor
     // -2 = C neighbor         -3 = B neighbor            -4 = D neighbor
     // -5 = not available
@@ -168,7 +168,7 @@ int16_t blk_4x4_mb_neighbors[16][4] = {
 
 
 // neighbor 4x4 block index (raster) inside neighbor macroblock
-int8_t blk_4x4_neighbor_idx[16][4] = {
+const int8_t blk_4x4_neighbor_idx[16][4] = {
     { 3, 12, 13, 15},    { 0, 13, 14, 12},    { 1, 14, 15, 13},    { 2, 15, 12, 14},
     { 7,  0,  1,  3},    { 4,  1, -1,  0},    { 5,  2,  3,  1},    { 6,  3, -1,  2},
     {11,  4,  5,  7},    { 8,  5,  6,  4},    { 9,  6,  7,  5},    {10,  7, -1,  6},
@@ -176,7 +176,7 @@ int8_t blk_4x4_neighbor_idx[16][4] = {
 };
 
 // neighbor 4x4 block coords inside neighbor macroblock
-int8_t blk_4x4_neighbor_coords[16][4][2] = {
+const int8_t blk_4x4_neighbor_coords[16][4][2] = {
     // {y,x}
     { { 0,12},{12, 0},{12, 4},{12,12} },   { { 0, 0},{12, 4},{12, 8},{12, 0} },   { { 0, 4},{12, 8},{12,12},{12, 4} },   { { 0, 8},{12,12},{12, 0},{12, 8} },
     { { 4,12},{ 0, 0},{ 0, 4},{ 0,12} },   { { 4, 0},{ 0, 4},{ 0, 8},{ 0, 0} },   { { 4, 4},{ 0, 8},{ 0,12},{ 0, 4} },   { { 4, 8},{ 0,12},{ 0, 0},{ 0, 8} },
@@ -186,19 +186,19 @@ int8_t blk_4x4_neighbor_coords[16][4][2] = {
 
 
 // macroblock neighbors for each 4x4 block in 2x2 grid
-int16_t blk_2x2_mb_neighbors[4][4] = {
+const int16_t blk_2x2_mb_neighbors[4][4] = {
     {-1, -3, -3, -4},   { 0, -3, -2, -3},
     {-1,  0,  0, -1},   { 0,  0, -5,  0}
 };
 
 // neighbor 4x4 block index (raster) inside neighbor macroblock
-int8_t blk_2x2_neighbor_idx[4][4] = {
+const int8_t blk_2x2_neighbor_idx[4][4] = {
     { 1,  2,  3,  3},   { 0,  3,  2,  2},
     { 3,  0,  1,  1},   { 2,  1, -1,  0},
 };
 
 // neighbor 4x4 block coords inside neighbor macroblock
-int8_t blk_2x2_neighbor_coords[4][4][2] = {
+const int8_t blk_2x2_neighbor_coords[4][4][2] = {
     { {0,4},{4,0},{4,4},{4,4} },   { {0,0},{4,4},{4,0},{4,0} },
     { {4,4},{0,0},{0,4},{0,4} },   { {4,0},{0,4},{0,0},{0,0} }
 };
@@ -273,28 +273,31 @@ int8_t blk_2x2_neighbor_coords[4][4][2] = {
     } \
 
 
-int neighbor_tables_initialized = 0;
+void init_blk_off_tables(Undo264Context *ctx) {
+    memcpy(ctx->blk_off.blk_4x4_mb_neighbors, blk_4x4_mb_neighbors, sizeof(blk_4x4_mb_neighbors));
+    memcpy(ctx->blk_off.blk_4x4_neighbor_idx, blk_4x4_neighbor_idx, sizeof(blk_4x4_neighbor_idx));
+    memcpy(ctx->blk_off.blk_4x4_neighbor_coords, blk_4x4_neighbor_coords, sizeof(blk_4x4_neighbor_coords));
+    memcpy(ctx->blk_off.blk_2x2_mb_neighbors, blk_2x2_mb_neighbors, sizeof(blk_2x2_mb_neighbors));
+    memcpy(ctx->blk_off.blk_2x2_neighbor_idx, blk_2x2_neighbor_idx, sizeof(blk_2x2_neighbor_idx));
+    memcpy(ctx->blk_off.blk_2x2_neighbor_coords, blk_2x2_neighbor_coords, sizeof(blk_2x2_neighbor_coords));
 
-void init_neighbor_tables(const Undo264Context *ctx) {
     // replace -3 by -mb_width, -2 by -mb_width+1 and -4 by -mb_width-1
 
     int mb_width = ctx->ps->sps->pic_width_in_mbs;
     for (int i = 0; i < 16; i++) {
         for (int m = 0; m < 4; m++) {
-            if      (blk_4x4_mb_neighbors[i][m] == -2) blk_4x4_mb_neighbors[i][m] = -mb_width+1;
-            else if (blk_4x4_mb_neighbors[i][m] == -3) blk_4x4_mb_neighbors[i][m] = -mb_width;
-            else if (blk_4x4_mb_neighbors[i][m] == -4) blk_4x4_mb_neighbors[i][m] = -mb_width-1;
+            if      (blk_4x4_mb_neighbors[i][m] == -2) ctx->blk_off.blk_4x4_mb_neighbors[i][m] = -mb_width+1;
+            else if (blk_4x4_mb_neighbors[i][m] == -3) ctx->blk_off.blk_4x4_mb_neighbors[i][m] = -mb_width;
+            else if (blk_4x4_mb_neighbors[i][m] == -4) ctx->blk_off.blk_4x4_mb_neighbors[i][m] = -mb_width-1;
         }
     }
     for (int i = 0; i < 4; i++) {
         for (int m = 0; m < 4; m++) {
-            if      (blk_2x2_mb_neighbors[i][m] == -2) blk_2x2_mb_neighbors[i][m] = -mb_width+1;
-            else if (blk_2x2_mb_neighbors[i][m] == -3) blk_2x2_mb_neighbors[i][m] = -mb_width;
-            else if (blk_2x2_mb_neighbors[i][m] == -4) blk_2x2_mb_neighbors[i][m] = -mb_width-1;
+            if      (blk_2x2_mb_neighbors[i][m] == -2) ctx->blk_off.blk_2x2_mb_neighbors[i][m] = -mb_width+1;
+            else if (blk_2x2_mb_neighbors[i][m] == -3) ctx->blk_off.blk_2x2_mb_neighbors[i][m] = -mb_width;
+            else if (blk_2x2_mb_neighbors[i][m] == -4) ctx->blk_off.blk_2x2_mb_neighbors[i][m] = -mb_width-1;
         }
     }
-
-    neighbor_tables_initialized = 1;
 }
 
 

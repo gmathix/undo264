@@ -43,16 +43,16 @@ extern const int luma_location_diff[4][2];
 extern const uint8_t map_4x4[16];
 
 
-extern int16_t blk_4x4_mb_neighbors        [16][4];
-extern int8_t  blk_4x4_neighbor_idx        [16][4];
-extern int8_t  blk_4x4_neighbor_coords  [16][4][2];
+extern const int16_t blk_4x4_mb_neighbors        [16][4];
+extern const int8_t  blk_4x4_neighbor_idx        [16][4];
+extern const int8_t  blk_4x4_neighbor_coords  [16][4][2];
 
-extern int16_t blk_2x2_mb_neighbors       [4][4];
-extern int8_t  blk_2x2_neighbor_idx       [4][4];
-extern int8_t  blk_2x2_neighbor_coords [4][4][2];
+extern const int16_t blk_2x2_mb_neighbors       [4][4];
+extern const int8_t  blk_2x2_neighbor_idx       [4][4];
+extern const int8_t  blk_2x2_neighbor_coords [4][4][2];
 
-extern int     neighbor_tables_initialized;
-void           init_neighbor_tables(const Undo264Context *ctx);
+
+void init_blk_off_tables(Undo264Context *ctx);
 
 
 
@@ -153,43 +153,34 @@ typedef struct Neighbors {
 
 
 static always_inline Neighbor derive_a_neighbor_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-    if (!neighbor_tables_initialized) {
-        init_neighbor_tables(ctx);
-    }
     Neighbor n = {0};
 
-    n.mb_off = blk_4x4_mb_neighbors[blkIdx][0];
-    n.idx    = blk_4x4_neighbor_idx[blkIdx][0];
-    n.c      = (Coord){blk_4x4_neighbor_coords[blkIdx][0][1], blk_4x4_neighbor_coords[blkIdx][0][0]};
+    n.mb_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][0];
+    n.idx    = ctx->blk_off.blk_4x4_neighbor_idx[blkIdx][0];
+    n.c      = (Coord){ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][0][1], ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][0][0]};
     n.av     = n.mb_off == 0 || mb->has_mb_a;
 
     return n;
 }
 static always_inline Neighbor derive_b_neighbor_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-    if (!neighbor_tables_initialized) {
-        init_neighbor_tables(ctx);
-    }
     Neighbor n = {0};
 
-    n.mb_off = blk_4x4_mb_neighbors[blkIdx][1];
-    n.idx    = blk_4x4_neighbor_idx[blkIdx][1];
-    n.c      = (Coord){blk_4x4_neighbor_coords[blkIdx][1][1], blk_4x4_neighbor_coords[blkIdx][1][0]};
+    n.mb_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][1];
+    n.idx    = ctx->blk_off.blk_4x4_neighbor_idx[blkIdx][1];
+    n.c      = (Coord){ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][1][1], ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][1][0]};
     n.av     = n.mb_off == 0 || mb->has_mb_b;
 
     return n;
 }
 static always_inline Neighbor derive_c_neighbor_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-    if (!neighbor_tables_initialized) {
-        init_neighbor_tables(ctx);
-    }
     Neighbor n = {0};
 
-    int mb_b_off = blk_4x4_mb_neighbors[blkIdx][1];
-    int mb_c_off = blk_4x4_mb_neighbors[blkIdx][2];
+    int mb_b_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][1];
+    int mb_c_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][2];
 
-    n.mb_off = blk_4x4_mb_neighbors[blkIdx][2];
-    n.idx    = blk_4x4_neighbor_idx[blkIdx][2];
-    n.c      = (Coord){blk_4x4_neighbor_coords[blkIdx][2][1], blk_4x4_neighbor_coords[blkIdx][2][0]};
+    n.mb_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][2];
+    n.idx    = ctx->blk_off.blk_4x4_neighbor_idx[blkIdx][2];
+    n.c      = (Coord){ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][2][1], ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][2][0]};
     n.av     = (mb_c_off == 0 || mb->has_mb_c || ((mb_b_off == 0 || mb->has_mb_b) && blkIdx!=3 && blkIdx!=7 && blkIdx!=11 && blkIdx!=15))
         && n.idx != -1;
     n.av = (mb_c_off == 0 || (mb_c_off == mb_b_off && mb->has_mb_b) || (mb_c_off == mb_b_off+1 && mb->has_mb_c));
@@ -197,17 +188,14 @@ static always_inline Neighbor derive_c_neighbor_4x4(Macroblock *mb, int blkIdx, 
     return n;
 }
 static always_inline Neighbor derive_d_neighbor_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-    if (!neighbor_tables_initialized) {
-        init_neighbor_tables(ctx);
-    }
     Neighbor n = {0};
 
-    int mb_a_off = blk_4x4_mb_neighbors[blkIdx][0];
-    int mb_b_off = blk_4x4_mb_neighbors[blkIdx][1];
+    int mb_a_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][0];
+    int mb_b_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][1];
 
-    n.mb_off = blk_4x4_mb_neighbors[blkIdx][3];
-    n.idx    = blk_4x4_neighbor_idx[blkIdx][3];
-    n.c      = (Coord){blk_4x4_neighbor_coords[blkIdx][3][1], blk_4x4_neighbor_coords[blkIdx][3][0]};
+    n.mb_off = ctx->blk_off.blk_4x4_mb_neighbors[blkIdx][3];
+    n.idx    = ctx->blk_off.blk_4x4_neighbor_idx[blkIdx][3];
+    n.c      = (Coord){ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][3][1], ctx->blk_off.blk_4x4_neighbor_coords[blkIdx][3][0]};
     n.av     = (mb_a_off == 0 || mb->has_mb_a) && (mb_b_off == 0 || mb->has_mb_b) && (mb_a_off == 0 || mb_b_off == 0 || mb->has_mb_d);
 
     return n;
@@ -215,9 +203,6 @@ static always_inline Neighbor derive_d_neighbor_4x4(Macroblock *mb, int blkIdx, 
 
 
 static always_inline Neighbors derive_neighbors_4x4(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-    if (!neighbor_tables_initialized) {
-        init_neighbor_tables(ctx);
-    }
     Neighbors n = {0};
 
     n.a = derive_a_neighbor_4x4(mb, blkIdx, ctx);
@@ -230,27 +215,24 @@ static always_inline Neighbors derive_neighbors_4x4(Macroblock *mb, int blkIdx, 
 
 
 static always_inline Neighbors derive_neighbors_2x2(Macroblock *mb, int blkIdx, const Undo264Context *ctx) {
-    if (!neighbor_tables_initialized) {
-        init_neighbor_tables(ctx);
-    }
 
     Neighbors n = {0};
 
 
-    n.a.mb_off = blk_2x2_mb_neighbors[blkIdx][0];
-    n.b.mb_off = blk_2x2_mb_neighbors[blkIdx][1];
-    n.c.mb_off = blk_2x2_mb_neighbors[blkIdx][2];
-    n.d.mb_off = blk_2x2_mb_neighbors[blkIdx][3];
+    n.a.mb_off = ctx->blk_off.blk_2x2_mb_neighbors[blkIdx][0];
+    n.b.mb_off = ctx->blk_off.blk_2x2_mb_neighbors[blkIdx][1];
+    n.c.mb_off = ctx->blk_off.blk_2x2_mb_neighbors[blkIdx][2];
+    n.d.mb_off = ctx->blk_off.blk_2x2_mb_neighbors[blkIdx][3];
 
-    n.a.idx = blk_2x2_neighbor_idx[blkIdx][0];
-    n.b.idx = blk_2x2_neighbor_idx[blkIdx][1];
-    n.c.idx = blk_2x2_neighbor_idx[blkIdx][2];
-    n.d.idx = blk_2x2_neighbor_idx[blkIdx][3];
+    n.a.idx = ctx->blk_off.blk_2x2_neighbor_idx[blkIdx][0];
+    n.b.idx = ctx->blk_off.blk_2x2_neighbor_idx[blkIdx][1];
+    n.c.idx = ctx->blk_off.blk_2x2_neighbor_idx[blkIdx][2];
+    n.d.idx = ctx->blk_off.blk_2x2_neighbor_idx[blkIdx][3];
 
-    n.a.c = (Coord){blk_2x2_neighbor_coords[blkIdx][0][1], blk_2x2_neighbor_coords[blkIdx][0][0]};
-    n.b.c = (Coord){blk_2x2_neighbor_coords[blkIdx][1][1], blk_2x2_neighbor_coords[blkIdx][1][0]};
-    n.c.c = (Coord){blk_2x2_neighbor_coords[blkIdx][2][1], blk_2x2_neighbor_coords[blkIdx][2][0]};
-    n.d.c = (Coord){blk_2x2_neighbor_coords[blkIdx][3][1], blk_2x2_neighbor_coords[blkIdx][3][0]};
+    n.a.c = (Coord){ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][0][1], ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][0][0]};
+    n.b.c = (Coord){ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][1][1], ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][1][0]};
+    n.c.c = (Coord){ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][2][1], ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][2][0]};
+    n.d.c = (Coord){ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][3][1], ctx->blk_off.blk_2x2_neighbor_coords[blkIdx][3][0]};
 
     n.a.av = n.a.mb_off == 0 || mb->has_mb_a;
     n.b.av = n.b.mb_off == 0 || mb->has_mb_b;
