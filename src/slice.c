@@ -1148,7 +1148,7 @@ void CAFUNC(decode_slice,
                         decode_b_macroblock(mb, ctx->current_slice, ctx);
                     }
 
-                    if (ctx->settings.dump_info) {
+                    if (ctx->curr_pic->dump_info) {
                         write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
                     }
 
@@ -1188,7 +1188,7 @@ void CAFUNC(decode_slice,
                 }
             }
 
-            if (ctx->settings.dump_info) {
+            if (ctx->curr_pic->dump_info) {
                 write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
             }
 

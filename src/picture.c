@@ -4,8 +4,10 @@
 #include "picture.h"
 
 #include "error.h"
+#include "mvc.h"
 #include "slice.h"
 #include "util/dump_info.h"
+#include "util/formulas.h"
 
 
 Picture EMPTY_PICTURE = {0};
@@ -57,10 +59,7 @@ Picture *picture_alloc(SPS *sps, Undo264Context *ctx) {
 	p->heightY     = sps->pic_height_samples_l;
 	p->widthC      = p->widthY / 2;
 	p->heightC     = p->heightY / 2;
-	p->widthCropY  = p->widthY - sps->crop_right_offset - sps->crop_left_offset;
-	p->heightCropY = p->heightY - sps->crop_bottom_offset - sps->crop_top_offset;
-	p->widthCropC  = p->widthCropY / 2;
-	p->heightCropC = p->heightCropY / 2;
+	p->chroma_format_idc = (int)sps->chroma_format_idc;
     p->num_mbs     = num_mbs;
 
     p->luma        = calloc_check(p->widthY * p->heightY, 1, ctx);
@@ -77,17 +76,30 @@ Picture *picture_alloc(SPS *sps, Undo264Context *ctx) {
 
     p->sh = calloc_check(1, sizeof(SliceHeader), ctx);
 
-    if (ctx->settings.dump_info)
-        p->json_payload = make_picture_json_payload(ctx);
-    else
-        p->json_payload = NULL;
+    p->json_payload = NULL; // allocated by the first picture that is dumped, see picture_set_dump_info()
 
     return p;
 }
 
+void picture_set_crop(Picture *p, const SPS *sps) {
+	p->widthCropY  = p->widthY - sps->crop_right_offset - sps->crop_left_offset;
+	p->heightCropY = p->heightY - sps->crop_bottom_offset - sps->crop_top_offset;
+	p->widthCropC  = p->widthCropY / 2;
+	p->heightCropC = p->heightCropY / 2;
+	p->cropLeftY   = sps->crop_left_offset;
+	p->cropTopY    = sps->crop_top_offset;
+}
+
+void picture_set_dump_info(Picture *p, bool enable, Undo264Context *ctx) {
+    p->dump_info = enable;
+    if (enable && !p->json_payload)
+        p->json_payload = make_picture_json_payload(ctx);
+}
 
 
-void picture_reset(Picture *p, Undo264Context *ctx) {
+
+/* must not allocate, nor fail in any other way: it is also reached from undo264_get_frame(), outside of any setjmp */
+void picture_reset(Picture *p) {
     p->frame_num = 0;
     p->frame_num_offset = 0;
     p->frame_num_wrap = 0;
@@ -100,18 +112,21 @@ void picture_reset(Picture *p, Undo264Context *ctx) {
     p->inter_view_flag = false;
     memset(p->in_list, false, 2);
     memset(p->lowest_list_index, 0, 2 * sizeof(int));
+    p->au_idx = 0;
+    p->au_num_views = 0;
 
     p->dpb_status = UNUSED_REF;
     p->long_term_frame_idx = 0;
     p->is_output = false;
+    p->queued = false;
+    p->dpb_released = false;
     p->top_field_order_cnt = 0;
     p->bottom_field_order_cnt = 0;
 
     memset(p->sh, 0, sizeof(SliceHeader));
 
-    if (p->json_payload)
-        free_picture_json_payload(p->json_payload);
-    p->json_payload = make_picture_json_payload(ctx);
+    p->dump_info = false;
+    reset_picture_json_payload(p->json_payload); // empties the buffers but keeps them for the next picture
 }
 
 void picture_free(Picture *p) {
@@ -133,121 +148,98 @@ void picture_free(Picture *p) {
     free(p);
 }
 
-/* output file of a view. The base view goes to out_path, the others to a file next to it, named after
- * their view order index: out.yuv -> out_view1.yuv, out_view2.yuv ... (opened when the first picture is output) */
-static FILE *view_out_file(Undo264Context *ctx, int view_idx) {
-    if (view_idx == 0) return ctx->out_file;
-    if (view_idx >= MAX_MVC_VIEWS) return NULL;
-    if (ctx->view_out_files[view_idx]) return ctx->view_out_files[view_idx];
-
-    size_t len = strlen(ctx->out_path);
-    char *path = calloc_check(len + 32, 1, ctx);
-    const char *dot = strrchr(ctx->out_path, '.');
-    const char *slash = strrchr(ctx->out_path, '/');
-    size_t stem = (dot && (!slash || dot > slash)) ? (size_t)(dot - ctx->out_path) : len;
-    snprintf(path, len + 32, "%.*s_view%d%s", (int)stem, ctx->out_path, view_idx, ctx->out_path + stem);
-
-    FILE *f = fopen(path, "wb");
-    free(path);
-    DEC_CHECK(ctx, f != NULL, UNDO264_ERR_INVALID, "cannot open the output file of view %d", view_idx);
-    ctx->view_out_files[view_idx] = f;
-    return f;
-}
-
-void dump_picture(Picture *p, Undo264Context *ctx) {
-    if (!ctx->cli_options->dump_frames) return;
-
-    FILE *out = view_out_file(ctx, p->view_idx);
-    if (!out) return;
-
-    /* all views have the same dimensions and cropping as the base view, see mvc_check_view_sps() */
-    int top    = ctx->ps->sps->crop_top_offset;
-    int bottom = ctx->ps->sps->crop_bottom_offset;
-    int left   = ctx->ps->sps->crop_left_offset;
 
 
-    for (int i = top; i < p->heightY - bottom; i++) {
-        fwrite(&p->luma[i*p->widthY + left],   1, p->widthCropY, out);
-    }
 
-    if (!ctx->cli_options->dump_monochrome) {
-        for (int i = top/2; i < p->heightC - bottom/2; i++) {
-            fwrite(&p->cb[i*p->widthC + left/2], 1, p->widthCropC, out);
-        }
-        for (int i = top/2; i < p->heightC - bottom/2; i++) {
-            fwrite(&p->cr[i*p->widthC + left/2], 1, p->widthCropC, out);
-        }
-    }
-}
-
-/* adds 'count' pictures to the pool (for the DPB of an additional view) */
+/* adds 'count' pictures to the pool. The pool stays consistent if it fails midway */
 void pic_pool_grow(PicturePool *pool, int count, SPS *sps, Undo264Context *ctx) {
     Picture **slots = calloc_check(pool->size + count, sizeof(Picture*), ctx);
-    bool *available = calloc_check(pool->size + count, sizeof(bool), ctx);
-    memcpy(slots, pool->slots, pool->size * sizeof(Picture*));
-    memcpy(available, pool->available, pool->size * sizeof(bool));
+    if (pool->size) memcpy(slots, pool->slots, pool->size * sizeof(Picture*));
     free(pool->slots);
-    free(pool->available);
     pool->slots = slots;
+
+    bool *available = calloc_check(pool->size + count, sizeof(bool), ctx);
+    if (pool->size) memcpy(available, pool->available, pool->size * sizeof(bool));
+    free(pool->available);
     pool->available = available;
 
-    for (int i = pool->size; i < pool->size + count; i++) {
-        pool->slots[i] = picture_alloc(sps, ctx);
-        pool->available[i] = true;
+    for (int i = 0; i < count; i++) {
+        Picture *pic = picture_alloc(sps, ctx);
         if (sps->chroma_format_idc == 0) {
-            Picture *pic = pool->slots[i];
             memset(pic->cb, 128u, pic->widthC * pic->heightC);
             memset(pic->cr, 128u, pic->widthC * pic->heightC);
         }
+        pool->slots[pool->size] = pic;
+        pool->available[pool->size] = true;
+        pool->size++;
+        pool->nb_available++;
     }
-    pool->size += count;
-    pool->nb_available += count;
+}
+
+/* empties the pool. The pictures that the output queue still has are freed when it releases them */
+static void pic_pool_clear(PicturePool *pool) {
+    for (int i = 0; i < pool->size; i++) {
+        Picture *pic = pool->slots[i];
+        if (pic->queued) pic->retired = true;
+        else             picture_free(pic);
+    }
+    free(pool->slots);
+    free(pool->available);
+    *pool = (PicturePool) {0};
 }
 
 void pic_pool_init(PicturePool *pool, Undo264Context *ctx) {
     SPS *sps = ctx->ps->sps;
-    int num_mbs = sps->pic_width_in_mbs * sps->pic_height_in_map_units;
 
-    pool->size = ctx->dpb->slots_size + 2;
-    pool->nb_available = pool->size;
+    /* new picture size: nothing may point to the old pictures anymore, except the output queue. The DPBs were flushed */
+    ctx->pic_pool_initialized = false;
+    ctx->curr_pic = NULL;
+    pic_pool_clear(pool);
 
-    if (!ctx->mb_metadata_initialized || num_mbs != ctx->num_mbs) {
+    if (!ctx->mb_metadata_initialized ||
+        (int)sps->pic_width_in_mbs != ctx->mb_width || (int)sps->pic_height_in_map_units != ctx->mb_height) {
         if (ctx->mb_metadata_initialized) { /* will have to reallocate the buffers, shouldn't happen mid-stream */
             decoder_free_metadata(ctx);
         }
         decoder_alloc_metadata(ctx);
     }
 
-    pool->slots = calloc_check(pool->size, sizeof(Picture*), ctx);
-
-    pool->available = calloc_check(pool->size, sizeof(bool), ctx);
-
-    for (int i = 0; i < pool->size; i++) {
-        pool->slots[i] = picture_alloc(sps, ctx);
-        if (sps->chroma_format_idc == 0) {
-            Picture *pic = pool->slots[i];
-            memset(pic->cb, 128u, pic->widthC * pic->heightC);
-            memset(pic->cr, 128u, pic->widthC * pic->heightC);
-        }
-
-    }
-    memset(pool->available, true, pool->size);
-    pool->nb_available = pool->size;
+    pic_pool_grow(pool, ctx->dpb->slots_size + 2, sps, ctx);
+    ctx->pic_pool_initialized = true;
 }
 
 void pic_pool_free(PicturePool *pool) {
-    for (int i = 0; i < pool->size; i++) {
-        Picture *pic = pool->slots[i];
-        if (pic) {
-            picture_free(pic);
-        }
-    }
-    free(pool->slots);
-    free(pool->available);
+    pic_pool_clear(pool);
     free(pool);
 }
 
-Picture *pic_pool_get(PicturePool *pool) {
+/* the most pictures that the views can need at once, each of them having :
+ * - a full DPB
+ * - as many pictures waiting in the output queue for the other views of their frames : when an IDR picture of a view
+ *   flushes its DPB, the DPBs of the other views are only flushed later in the access unit. The DPBs of the views may
+ *   also have different sizes, and the smallest ones output their pictures earlier
+ * - the picture being decoded, and the one of the frame held by the caller */
+static int pic_pool_max_size(const Undo264Context *ctx) {
+    int nb_views = 0;
+    int max_slots = 0;
+    for (int i = 0; i < MAX_MVC_VIEWS; i++) {
+        const DPB *dpb = ctx->mvc->dpbs[i];
+        if (!dpb) continue;
+        nb_views++;
+        max_slots = _max(max_slots, dpb->slots_size);
+    }
+    return nb_views * (2 * max_slots + 2);
+}
+
+/* The pool starts with what is needed when no picture waits in the output queue, and grows up to pic_pool_max_size()
+ * when some do. Returns NULL past that: the stream is corrupted (pictures that were started but never finished), or
+ * the caller does not fetch its frames. */
+Picture *pic_pool_get(PicturePool *pool, Undo264Context *ctx) {
+    if (pool->nb_available == 0) {
+        if (!ctx->pic_pool_initialized || pool->size >= pic_pool_max_size(ctx)) return NULL;
+        pic_pool_grow(pool, 1, ctx->ps->sps, ctx);
+    }
+
     for (int i = 0; i < pool->size; i++) {
         if (pool->available[i]) {
             pool->available[i] = false;
@@ -258,7 +250,17 @@ Picture *pic_pool_get(PicturePool *pool) {
     return NULL; // bug
 }
 
-void pic_pool_getback(Picture *pic, PicturePool *pool, Undo264Context *ctx) {
+void pic_pool_getback(Picture *pic, PicturePool *pool) {
+    /* still waiting in the output queue, or held by the caller: the output queue gives it back once released */
+    if (pic->queued) {
+        pic->dpb_released = true;
+        return;
+    }
+    if (pic->retired) {
+        picture_free(pic);
+        return;
+    }
+
     int idx = -1;
     for (int i = 0; i < pool->size; i++) {
         if (pool->slots[i] == pic) {
@@ -269,6 +271,12 @@ void pic_pool_getback(Picture *pic, PicturePool *pool, Undo264Context *ctx) {
     if (idx != -1) {
         pool->available[idx] = true;
         pool->nb_available++;
-        picture_reset(pic, ctx);
+        picture_reset(pic);
+    }
+}
+
+void pic_pool_reclaim(PicturePool *pool) {
+    for (int i = 0; i < pool->size; i++) {
+        if (!pool->available[i] && !pool->slots[i]->queued) pic_pool_getback(pool->slots[i], pool);
     }
 }

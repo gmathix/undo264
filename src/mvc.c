@@ -59,12 +59,31 @@ void mvc_reset_views(Undo264Context *ctx) {
     }
     mvc->au_count = 0;
     mvc->au_started = false;
+    mvc->au_num_pics = 0;
 }
 
 void mvc_flush_all(Undo264Context *ctx) {
     MvcState *mvc = ctx->mvc;
     for (int i = 0; i < MAX_MVC_VIEWS; i++) {
         if (mvc->dpbs[i]) dpb_flush(mvc->dpbs[i]);
+    }
+    /* the access unit is over */
+    mvc->au_count = 0;
+    mvc->au_started = false;
+    mvc->au_num_pics = 0;
+}
+
+void mvc_reset_decoding(Undo264Context *ctx) {
+    MvcState *mvc = ctx->mvc;
+    mvc_switch_view(ctx, 0);
+
+    DPB *dpbs[MAX_MVC_VIEWS];
+    memcpy(dpbs, mvc->dpbs, sizeof(dpbs));
+    memset(mvc, 0, sizeof(*mvc));
+    memcpy(mvc->dpbs, dpbs, sizeof(dpbs));
+
+    for (int i = 0; i < MAX_MVC_VIEWS; i++) {
+        if (mvc->dpbs[i]) dpb_reset(mvc->dpbs[i]);
     }
 }
 
@@ -146,7 +165,14 @@ void mvc_begin_picture(Undo264Context *ctx, Picture *pic, const NalUnit *nal) {
 
         mvc->au_count = 0;
         mvc->au_started = true;
+
+        mvc->au_num_pics = 0;
+        mvc->au_idx++;
+        mvc->au_dump_info = ctx->settings.dump_info;
     }
+    pic->au_idx = mvc->au_idx;
+    pic->au_num_views = 0; // known once the picture is decoded, see mvc_end_picture()
+    picture_set_dump_info(pic, mvc->au_dump_info, ctx);
 }
 
 void mvc_end_picture(Undo264Context *ctx, Picture *pic) {
@@ -155,6 +181,19 @@ void mvc_end_picture(Undo264Context *ctx, Picture *pic) {
         mvc->au[mvc->au_count].pic = pic;
         mvc->au[mvc->au_count].view_idx = pic->view_idx;
         mvc->au_count++;
+    }
+
+    /* every picture of the access unit learns how many views it has so far. The number is final by the time the
+     * output queue reads it: a picture is output either when a later picture of its view is stored (so its access
+     * unit is over, store_picture() bumps before the stored picture gets into the DPB), or by a flush, which only
+     * happens between access units (new SPS, end of the stream).
+     * For the same reason all the pictures of the current access unit are still in their DPB here, none of them
+     * went back to the pool */
+    if (mvc->au_num_pics < MAX_MVC_VIEWS) {
+        mvc->au_pics[mvc->au_num_pics++] = pic;
+    }
+    for (int i = 0; i < mvc->au_num_pics; i++) {
+        mvc->au_pics[i]->au_num_views = mvc->au_num_pics;
     }
 }
 

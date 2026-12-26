@@ -67,7 +67,7 @@ static void dump_picture(Undo264Picture *p, FILE *out) {
     fprintf(stderr, message); \
     return UNDO264_ERR_INVALID;
 
-static int parse_options(int argc, char *argv[], Undo264Context *ctx, char **in_path, char **out_path) {
+static int parse_options(int argc, char *argv[], Undo264Context *ctx, char **in_path, char **out_path, char **info_path) {
     if (argc == 1) {
         print_usage();
         exit(UNDO264_ERR_INVALID);
@@ -87,6 +87,10 @@ static int parse_options(int argc, char *argv[], Undo264Context *ctx, char **in_
         } else if (!strcmp(arg, "--output") || !strcmp(arg, "-o")) {
             if (++i >= argc) { CLI_ERR("--output needs a value\n") }
             *out_path = argv[i];
+        } else if (!strcmp(arg, "--dump-info")) {
+            if (++i >= argc) { CLI_ERR("--dump-info needs a value\n") }
+            *info_path = argv[i];
+            ctx->settings.dump_info = true;
         } else if (!strcmp(arg, "--all-views")) {
             ctx->settings.all_views = true;
         } else if (!strcmp(arg, "--no-simd")) {
@@ -253,7 +257,8 @@ int main(int argc, char *argv[]) {
 
     char *in_path;
     char *out_path = "output.yuv";
-    if (parse_options(argc, argv, (Undo264Context*)dec, &in_path, &out_path) != 0) {
+    char *info_path = NULL;
+    if (parse_options(argc, argv, (Undo264Context*)dec, &in_path, &out_path, &info_path) != 0) {
         return UNDO264_ERR_INTERNAL;
     }
 
@@ -264,6 +269,15 @@ int main(int argc, char *argv[]) {
     fseek(in_file, 0, SEEK_SET);
 
     FILE *out_file = fopen(out_path, "wb");
+
+    /* info .json file for viewer */
+    FILE *info_file = NULL;
+    if (info_path) {
+        info_file = fopen(info_path, "wb");
+        if (!info_file) { perror("fopen"); return 1; }
+        const char *header = undo264_get_dump_header(dec, NULL);
+        if (header) fputs(header, info_file);
+    }
 
     uint8_t *buf = malloc(size);
     fread(buf, 1, size, in_file);
@@ -284,11 +298,16 @@ int main(int argc, char *argv[]) {
                 Undo264Picture pic;
                 undo264_get_frame(dec, &pic);
                 dump_picture(&pic, out_file);
+
+                /* the viewer only knows about the base view for now */
+                const char *json = undo264_get_picture_dump(dec, NULL);
+                if (info_file && json && pic.view_idx == 0) fputs(json, info_file);
             }
         }
         if (ret == UNDO264_END) break;
     }
 
+    if (info_file) fclose(info_file);
     undo264_free(&dec);
     free(buf);
 

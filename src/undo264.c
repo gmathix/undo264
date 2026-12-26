@@ -222,8 +222,10 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
         case NAL_SEI: return 0;
         case NAL_SPS:
             decode_sps(ctx);
-            int num_mbs = ctx->ps->sps->pic_height_in_map_units * ctx->ps->sps->pic_width_in_mbs;
-            if (!ctx->pic_pool_initialized || num_mbs != ctx->num_mbs) {
+            /* not just the number of MBs: the picture strides and the neighbor tables depend on the width */
+            if (!ctx->pic_pool_initialized ||
+                (int)ctx->ps->sps->pic_width_in_mbs        != ctx->mb_width ||
+                (int)ctx->ps->sps->pic_height_in_map_units != ctx->mb_height) {
                 mvc_reset_views(ctx); // also makes the base view current
                 if (ctx->dpb->initialized) {
                     dpb_flush(ctx->dpb);
@@ -234,21 +236,11 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
                 dpb_init(ctx->dpb, ctx->ps->sps);
 
                 pic_pool_init(ctx->pool, ctx);
-                ctx->pic_pool_initialized = true;
-            }
-
-            if (ctx->settings.dump_info) {
-                write_sps_json(ctx->ps->sps, ctx);
             }
 
             return 0;
         case NAL_PPS: {
             decode_pps(ctx);
-
-            if (ctx->settings.dump_info) {
-                write_pps_json(ctx->ps->pps, ctx);
-            }
-
             return 0;
         }
 
@@ -270,10 +262,9 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             SliceHeader *sh = ctx->curr_pic->sh;
             sh->nal_type = nal_unit->type;
 
-            /* the info dump, and the viewer that reads it, only know about the base view: the dump is the same
-             * whether the other views are decoded or not (see dec_idx). TODO MVC: the views in the info dump */
-            if (ctx->settings.dump_info && ctx->dpb->view_idx == 0) {
-                write_dpb_status_json(ctx->dpb, ctx->curr_pic->json_payload);
+            if (ctx->curr_pic->dump_info) {
+                write_param_sets_json(sh, ctx->curr_pic->json_payload);
+                write_dpb_status_json(ctx->dpb, sh, ctx->curr_pic->json_payload);
                 write_slice_header_json(sh, ctx->curr_pic->json_payload);
             }
 
@@ -335,10 +326,13 @@ PUBLIC int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uin
     if (ctx->err.code != UNDO264_OK) return ctx->err.code;
 
 
-    if (ctx->output_queue->fullness == OUTPUT_QUEUE_SIZE) {
+    /* not only when the queue is full: the waiting pictures are missing in the pool, which runs out of them first, and
+     * the queue must keep enough room for the DPBs to be flushed at any time (IDR picture, undo264_flush()) */
+    if (output_queue_peek_info(ctx->output_queue)) {
         *next_nal = buf;
         return UNDO264_AGAIN;
     }
+    ctx->flushed = false;
 
     bitreader_init(ctx->br, buf, end-buf);
 
@@ -429,6 +423,22 @@ PUBLIC int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uin
 //     return ctx->err.code;
 // }
 
+PUBLIC void undo264_flush(Undo264Decoder *dec) {
+    if (!dec) return;
+    Undo264Context *ctx = (Undo264Context*)dec;
+
+    if (setjmp(ctx->err_jmp) == 0) {
+        mvc_flush_all(ctx);
+
+        /* the current picture is unfinished if the stream was truncated or if there was an error */
+        pic_pool_reclaim(ctx->pool);
+        ctx->curr_pic = NULL;
+    } else {
+        ctx->failed = 1;
+    }
+    ctx->flushed = true;
+}
+
 PUBLIC const char *undo264_error_message(const Undo264Decoder *dec) {
     if (!dec) return "UNKNOWN";
     return ((Undo264Context*)dec)->err.msg;
@@ -447,7 +457,7 @@ PUBLIC int undo264_get_next_frame_info(Undo264Decoder *dec, Undo264FrameInfo *in
     FrameOutputQueue *queue = ctx->output_queue;
 
     const Undo264FrameInfo *info = output_queue_peek_info(queue);
-    if (!info) return UNDO264_AGAIN;
+    if (!info) return ctx->flushed ? UNDO264_END : UNDO264_AGAIN;
 
     memcpy(info_out, info, sizeof(Undo264FrameInfo));
     return UNDO264_OK;
@@ -460,10 +470,31 @@ PUBLIC int undo264_get_frame(Undo264Decoder *dec, Undo264Picture *out) {
     FrameOutputQueue *queue = ctx->output_queue;
 
     const Undo264Picture *frame = output_queue_get_picture(queue, ctx);
-    if (!frame) return UNDO264_AGAIN;
+    if (!frame) return ctx->flushed ? UNDO264_END : UNDO264_AGAIN;
 
     memcpy(out, frame, sizeof(Undo264Picture));
     return UNDO264_OK;
+}
+
+PUBLIC const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len) {
+    if (len) *len = 0;
+    if (!dec) return NULL;
+    StrBuf *sb = &((Undo264Context*)dec)->dump_header;
+
+    /* written once, as the string has to stay valid */
+    if (sb->len == 0) {
+        write_info_header_json(sb, &((Undo264Context*)dec)->settings);
+        if (!sb_cstr(sb)) sb_free(sb);
+    }
+
+    if (len) *len = sb->len;
+    return sb->data;
+}
+
+PUBLIC const char *undo264_get_picture_dump(Undo264Decoder *dec, size_t *len) {
+    if (len) *len = 0;
+    if (!dec) return NULL;
+    return output_queue_get_dump(((Undo264Context*)dec)->output_queue, len);
 }
 
 
@@ -475,6 +506,8 @@ PRIVATE void decoder_alloc_metadata(Undo264Context *ctx) {
 
     ctx->mb_metadata = calloc_check(ctx->num_mbs, sizeof( MacroblockMetadata), ctx);
     ctx->total_coeffs = calloc_check(ctx->num_mbs, sizeof( uint8_t [24]), ctx);
+
+    init_blk_off_tables(ctx); // they hold offsets to the MBs of the row above, which depend on the width
 
     ctx->mb_metadata_initialized = true;
 }
@@ -493,10 +526,13 @@ PUBLIC void undo264_free(Undo264Decoder **dec) {
      * of the non-base views and makes ctx->dpb the base view one again, whatever view was being decoded */
     mvc_free(ctx);
     dpb_free(ctx->dpb);
+    output_queue_clear(ctx->output_queue, ctx);
     pic_pool_free(ctx->pool);
     free_cabac_ctx(ctx->cabac);
     free_cavlc_ctx(ctx->cavlc);
     ps_uninit(ctx->ps);
+    output_queue_free(ctx->output_queue);
+    sb_free(&ctx->dump_header);
 
     decoder_free_metadata(ctx);
 
@@ -519,6 +555,26 @@ PUBLIC void undo264_free(Undo264Decoder **dec) {
     *dec = NULL;
 }
 
+/* everything stays allocated: the DPBs, the picture pool and the metadata depend on the active SPS, which is kept, so
+ * decoding can start again at an IDR picture without parsing it again */
+PUBLIC void undo264_reset(Undo264Decoder *dec) {
+    if (!dec) return;
+
+    Undo264Context *ctx = (Undo264Context*)dec;
+
+    output_queue_clear(ctx->output_queue, ctx);
+    ctx->output_queue->frames_appended = 0;
+    mvc_reset_decoding(ctx);
+    pic_pool_reclaim(ctx->pool);
+
+    ctx->curr_pic            = NULL;
+    ctx->maxLongTermFrameIdx = 0;
+    ctx->prevQPY             = 0;
+    ctx->err                 = (DecError) {0};
+    ctx->failed              = 0;
+    ctx->flushed             = false;
+}
+
 
 char* profile_to_string(int profile) {
     switch (profile) {
@@ -530,6 +586,8 @@ char* profile_to_string(int profile) {
         case PROFILE_HIGH_10: return "High 10-bit";
         case PROFILE_HIGH_422: return "High 4:2:2";
         case PROFILE_HIGH_PRED_444: return "High 4:4:4";
+        case PROFILE_MULTIVIEW_HIGH: return "Multiview High";
+        case PROFILE_STEREO_HIGH: return "Stereo High";
         default: return "Unknown";
     }
 }

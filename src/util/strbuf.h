@@ -84,6 +84,14 @@ static inline void sb_put_int(StrBuf *sb, long long v) {
     while (n) sb->data[sb->len++] = tmp[--n];
 }
 
+/* NUL-terminates the string without counting the NUL in len, so that it can still be appended to.
+ * Returns NULL if an allocation failed, now or while the string was built */
+static inline const char *sb_cstr(StrBuf *sb) {
+    if (!sb_reserve(sb, 1)) return NULL;
+    sb->data[sb->len] = '\0';
+    return sb->data;
+}
+
 /* JSON string literal with the escapes required by RFC 8259 */
 static inline void sb_put_jstr(StrBuf *sb, const char *s) {
     static const char hex[] = "0123456789abcdef";
@@ -115,7 +123,7 @@ static inline void sb_put_jstr(StrBuf *sb, const char *s) {
 static inline void sb_sep(StrBuf *sb) {
     if (sb->len == 0) return;
     char c = sb->data[sb->len - 1];
-    if (c != '[' && c != '{' && c != ':') sb_putc(sb, ',');
+    if (c != '[' && c != '{' && c != ':' && c != '\n') sb_putc(sb, ','); // '\n': new record of a JSON lines string
 }
 
 static inline void sb_key(StrBuf *sb, const char *key) {

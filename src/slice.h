@@ -188,10 +188,11 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     uint32_t pps_id     = read_ue(br);
 
     if (first_mb == 0) {
-        ctx->curr_pic = pic_pool_get(ctx->pool);
+        ctx->curr_pic = pic_pool_get(ctx->pool, ctx);
         DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO264_ERR_LIMIT, "no free picture in the pool (corrupted stream?)");
         mvc_begin_picture(ctx, ctx->curr_pic, nal_unit);
     }
+    DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO264_ERR_BITSTREAM, "first_mb_in_slice is %u, but no picture was started", first_mb);
     ctx->mvc->prefix_valid = false; // consumed by the first slice of the picture, only applies to one slice
     SliceHeader *sh = ctx->curr_pic->sh;
 
@@ -273,12 +274,13 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     /* initialize current picture */
 
     if (sh->first_mb == 0) {
+        picture_set_crop(ctx->curr_pic, sps);
         ctx->curr_pic->nal_ref_idc = nal_unit->ref_idc;
         ctx->curr_pic->pic_num = sh->frame_num;
         ctx->curr_pic->frame_num = sh->frame_num;
         /* the rank of the picture in the decoding order of its view, which the info dump uses to name it:
          * it has to be the same whether the other views are decoded or not */
-        ctx->curr_pic->dec_idx = ctx->dpb->pictures_decoded++;
+        ctx->curr_pic->dec_idx = ctx->mvc->pictures_decoded[ctx->mvc->cur_view_idx]++;
         derive_poc(ctx->dpb, ctx->curr_pic);
         ctx->curr_pic->non_existing = false;
     }

@@ -10,6 +10,7 @@
 #include "../include/undo264.h"
 
 #include "error.h"
+#include "util/strbuf.h"
 
 #ifdef WIN32
 #include <Windows.h>
@@ -75,6 +76,8 @@ typedef struct Undo264Context {
     uint8_t *nal_payload; // contains NAL data after RBSP stripping
     size_t   nal_payload_size;
 
+    bool   flushed;     // undo264_flush() was called, and no NAL unit was decoded since
+    StrBuf dump_header; // undo264_get_dump_header()
 
 
 
