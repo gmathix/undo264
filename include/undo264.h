@@ -161,7 +161,7 @@ int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uint8_t *e
  * starts a new stream, whose decode_idx and output_idx continue those of the previous one. */
 void undo264_flush(Undo264Decoder *dec);
 
-/* message (file, line and description) of the last error, "" if there was none. Valid until the next call. */
+/* description of the last error, "" if there was none. Valid until the next call. */
 const char *undo264_error_message(const Undo264Decoder *dec);
 
 
@@ -177,8 +177,9 @@ const char *undo264_error_message(const Undo264Decoder *dec);
 /* takes effect from the next access unit whose decoding starts */
 void undo264_set_dump_info(Undo264Decoder *dec, bool enable);
 
-/* the "info" record: schema version, the decoder settings at the time of the first call, and the tables that map the codes used in the picture
- * records to names (mb types, intra modes ...). Owned by the decoder, valid until undo264_free(). */
+/* the "info" record: schema version, the decoder settings at the time of the first call, and the tables that map the
+ * codes used in the picture records to names (mb types, intra modes ...). NULL if out of memory. Owned by the decoder,
+ * valid until undo264_free(). */
 const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len);
 
 /* dump of the picture returned by the last successful undo264_get_frame() call, NULL if its frame was not dumped

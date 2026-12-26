@@ -12,10 +12,6 @@
 #include "error.h"
 #include "util/strbuf.h"
 
-#ifdef WIN32
-#include <Windows.h>
-#endif
-
 
 
 
@@ -23,21 +19,6 @@
     FAIL((&(d)->err), (&(d)->err_jmp), (code), __VA_ARGS__)
 #define DEC_CHECK(d, cond, code, ...) \
     CHECK((&(d)->err), (&(d)->err_jmp), (cond), (code), __VA_ARGS__)
-
-
-typedef struct CLIOptions {
-    bool dump_monochrome;
-    bool dump_frames; // set to false when benchmarking
-    bool dump_info;
-    bool deblock;
-    bool all_views;   // MVC: decode and output all the views. Otherwise only the base view is decoded
-
-    // those are only effective if undo264 is compiled with USE_NATIVE_ARCH set to ON, on an x86_64 architecture
-    bool use_simd;
-    bool use_sse;
-    bool use_avx2;
-} CLIOptions ;
-
 
 
 #define DEFAULT_NAL_BUFFER_SIZE (1024*1024*10)

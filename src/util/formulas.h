@@ -42,14 +42,6 @@ static always_inline int32_t lshift(int32_t n, int16_t qp) {
 }
 
 
-static always_inline void binprintf(int v, int length)
-{
-    for (int i = 31; i >= 32-length; i--) {
-        putchar((v & (1 << i)) ? '1' : '0');
-    }
-}
-
-
 static always_inline int32_t _clip3(int32_t min, int32_t max, int32_t n) {
     return n > max ? max : (n < min ? min : n);
 }

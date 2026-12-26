@@ -9,8 +9,6 @@
 
 #include "ps.h"
 
-#include <unistd.h>
-
 #include "dequant.h"
 #include "error.h"
 #include "util/expgolomb.h"
@@ -151,13 +149,13 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
         ((sps->log2_max_frame_num_minus4+4) >= MIN_LOG2_MAX_FRAME_NUM &&
          (sps->log2_max_frame_num_minus4+4) <= MAX_LOG2_MAX_FRAME_NUM),
         UNDO264_ERR_BITSTREAM,
-        "log2_max_frame_num_minus4 out of range(0-12): %d\n", sps->log2_max_frame_num_minus4);
+        "log2_max_frame_num_minus4 out of range(0-12): %d", sps->log2_max_frame_num_minus4);
 
     sps->poc_type = read_ue(br);
     if (sps->poc_type == 0) {
         sps->log2_max_poc_lsb_minus4 = read_ue(br);
     } else if (sps->poc_type == 1) {
-        DEC_FAIL(ctx, UNDO264_ERR_UNSUPPORTED, "POC type 1 not supported\n");
+        DEC_FAIL(ctx, UNDO264_ERR_UNSUPPORTED, "POC type 1 not supported");
 
         // leaving them in case I decide to implement POC 1 later
         sps->delta_pic_order_always_zero_flag      = read_u(br, 1);
@@ -171,7 +169,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
         }
 
     } else if (sps->poc_type != 2) {
-        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid poc type: %d\n", sps->poc_type);
+        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid poc type: %d", sps->poc_type);
     }
 
 
@@ -212,7 +210,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
             (crop_top  + crop_bottom) * step_y >= height)
         {
             DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM,
-                "crop values invalid %d %d %d %d / %d %d\n", crop_left, crop_right, crop_top, crop_bottom, width, height);
+                "crop values invalid %d %d %d %d / %d %d", crop_left, crop_right, crop_top, crop_bottom, width, height);
         }
 
         sps->crop_left_offset   = crop_left * step_x;
@@ -370,7 +368,7 @@ int decode_pps(Undo264Context *ctx) {
 
     unsigned pps_id = read_ue(br);
     if (pps_id >= MAX_PPS_COUNT) {
-        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "pps id out of range 0-%d: %u\n", MAX_PPS_COUNT - 1, pps_id);
+        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "pps id out of range 0-%d: %u", MAX_PPS_COUNT - 1, pps_id);
     }
 
     PPS *pps = calloc_check(1, sizeof(PPS), ctx);
@@ -386,7 +384,7 @@ int decode_pps(Undo264Context *ctx) {
      * so it is valid if either exists */
     pps->sps_id = read_ue(br);
     DEC_CHECK(ctx, (pps->sps_id < MAX_SPS_COUNT && (ps->sps_list[pps->sps_id] || ps->subset_sps_list[pps->sps_id])),
-        UNDO264_ERR_BITSTREAM, "invalid sps referenced : %d\n", pps->sps_id);
+        UNDO264_ERR_BITSTREAM, "invalid sps referenced : %d", pps->sps_id);
 
     pps->cabac_flag = read_u(br, 1);
 
@@ -394,7 +392,7 @@ int decode_pps(Undo264Context *ctx) {
     pps->num_slice_groups_minus1 = read_ue(br);
 
     DEC_CHECK(ctx, pps->num_slice_groups_minus1 == 0, UNDO264_ERR_UNSUPPORTED,
-        "mutliple slice groups not supported");
+        "multiple slice groups not supported");
 
 
 

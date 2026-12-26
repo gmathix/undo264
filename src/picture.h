@@ -144,7 +144,6 @@ void     picture_set_crop(Picture *p, const SPS *sps);
 
 /* whether the picture that starts is dumped, allocates its JSON payload if it needs one */
 void     picture_set_dump_info(Picture *p, bool enable, Undo264Context *ctx);
-void     dump_picture(Picture *p, Undo264Context *ctx);
 
 /* (re)creates the pool for the active SPS, once the DPBs are flushed */
 void pic_pool_init(PicturePool *pool, Undo264Context *ctx);

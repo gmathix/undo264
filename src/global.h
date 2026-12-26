@@ -39,16 +39,6 @@
 
 
 
-extern const int debugging;
-extern const int frame_debug;
-extern const int mb_debug;
-extern const int nb_frames_before_stop;
-extern const int frame_num_debug;
-extern const int poc_debug;
-
-
-
-
 
 enum NalUnitType {
     NAL_UNSPECIFIED = 0,

@@ -114,7 +114,7 @@ static always_inline uint32_t bitreader_read_bits(BitReader *br, size_t n) {
     }
 
     FAIL(br->err, br->err_jmp, UNDO264_ERR_BITSTREAM,
-        "bitreader oveflow: %zu bits requested, remaining 0. file might have been truncated mid-frame.\n", n);
+        "bitreader overflow: %zu bits requested, none left. The stream may have been truncated mid-frame", n);
     return 0;
 }
 

@@ -3,7 +3,8 @@
 //
 
 /* Implementation of the public API functions in undo264.h
- * Public functions are marked PUBLIC, internal/private functions only used in this file are marked INTERNAL */
+ * Public functions are marked PUBLIC, the other ones PRIVATE. What exports them from a shared library is UNDO264_API,
+ * on their declarations in undo264.h */
 
 
 
@@ -29,21 +30,7 @@
 
 #include "util/mbutil.h"
 
-
-#include <fcntl.h>
-
-#include <sys/stat.h>
-
 #include "error.h"
-
-#ifdef UNIX
-#include <unistd.h>
-#include <sys/mman.h>
-#endif
-
-#ifdef WIN32
-#include <Windows.h>
-#endif
 
 #define CABAC 1
 #include "slice.c"
@@ -54,18 +41,6 @@
 
 #define PRIVATE
 #define PUBLIC
-
-
-const int debugging             = 0;
-const int frame_debug           = -1;
-const int frame_num_debug       = -1;
-const int poc_debug             = -1;
-const int mb_debug              = -1;
-const int nb_frames_before_stop = -1;
-
-
-
-
 
 
 void *calloc_check(size_t nb, size_t size, Undo264Context *ctx) {
@@ -91,24 +66,16 @@ PUBLIC const char *undo264_status_string(int status) {
 
 PUBLIC void undo264_default_settings(Undo264Settings *settings) {
     if (!settings) return;
-    settings->all_views = false;
-    settings->deblock   = true;
-    settings->dump_info = false;
-    settings->simd      = UNDO264_SIMD_ALL;
+    settings->all_views    = false;
+    settings->deblock      = true;
+    settings->dump_info    = false;
+    settings->simd         = UNDO264_SIMD_ALL;
 }
 
-PUBLIC Undo264Decoder *undo264_alloc(const Undo264Settings *settings) {
-    Undo264Context *ctx = calloc(1, sizeof(Undo264Context));
-    if (!ctx) return NULL;
-
-    if (settings) {
-        memcpy(&ctx->settings, settings, sizeof(Undo264Settings));
-    } else {
-        undo264_default_settings(&ctx->settings);
-    }
-    ctx->err = (DecError) {0};
-
-
+/* false if out of memory: what was allocated stays in ctx */
+PRIVATE static bool alloc_members(Undo264Context *ctx) {
+    /* some of these allocations go through calloc_check(), which does not return if it fails */
+    if (setjmp(ctx->err_jmp) != 0) return false;
 
     ctx->cabac         = make_cabac_ctx();
     ctx->cavlc         = make_cavlc_ctx();
@@ -130,33 +97,50 @@ PUBLIC Undo264Decoder *undo264_alloc(const Undo264Settings *settings) {
     ctx->levelScale4x4 = calloc(6, sizeof( int16_t[52][4][4] ));
     ctx->levelScale8x8 = calloc(2, sizeof( int16_t[52][8][8] ));
 
-    if (!ctx->cabac || !ctx->cavlc || !ctx->dsp || !ctx->br || !ctx->ps || !ctx->current_slice ||
-        !ctx->dpb || !ctx->mvc || !ctx->pool || !ctx->scratchMb || !ctx->currMb || !ctx->output_queue ||
-        !ctx->next_nal_unit || !ctx->nal_payload || !ctx->nal_br || !ctx->levelScale4x4 || !ctx->levelScale8x8) {
+    if (!ctx->cavlc) return false;
+    cavlc_init(ctx, ctx->cavlc);
 
-        if (ctx->cabac)         free(ctx->cabac);
-        if (ctx->cavlc)         free(ctx->cavlc);
-        if (ctx->dsp)           free(ctx->dsp);
-        if (ctx->br)            free(ctx->br);
-        if (ctx->ps)            free(ctx->ps);
-        if (ctx->current_slice) free(ctx->current_slice);
-        if (ctx->dpb)           free(ctx->dpb);
-        if (ctx->mvc)           free(ctx->mvc);
-        if (ctx->pool)          free(ctx->pool);
-        if (ctx->output_queue)  free(ctx->output_queue);
-        if (ctx->scratchMb)     free(ctx->scratchMb);
-        if (ctx->currMb)        free(ctx->currMb);
-        if (ctx->next_nal_unit) free(ctx->next_nal_unit);
-        if (ctx->nal_payload)   free(ctx->nal_payload);
-        if (ctx->nal_br)        free(ctx->nal_br);
-        if (ctx->levelScale4x4) free(ctx->levelScale4x4);
-        if (ctx->levelScale8x8) free(ctx->levelScale8x8);
+    return ctx->cabac && ctx->cavlc && ctx->dsp && ctx->br && ctx->ps && ctx->current_slice &&
+        ctx->dpb && ctx->mvc && ctx->pool && ctx->scratchMb && ctx->currMb && ctx->output_queue &&
+        ctx->next_nal_unit && ctx->nal_payload && ctx->nal_br && ctx->levelScale4x4 && ctx->levelScale8x8;
+}
+
+/* for a decoder whose creation failed, undo264_free() needs a complete one */
+PRIVATE static void free_members(Undo264Context *ctx) {
+    if (ctx->cabac) free_cabac_ctx(ctx->cabac);
+    if (ctx->cavlc) free_cavlc_ctx(ctx->cavlc);
+    free(ctx->dsp);
+    free(ctx->br);
+    free(ctx->ps);
+    free(ctx->current_slice);
+    free(ctx->dpb);
+    free(ctx->mvc);
+    free(ctx->pool);
+    free(ctx->output_queue);
+    free(ctx->scratchMb);
+    free(ctx->currMb);
+    free(ctx->next_nal_unit);
+    free(ctx->nal_payload);
+    free(ctx->nal_br);
+    free(ctx->levelScale4x4);
+    free(ctx->levelScale8x8);
+}
+
+PUBLIC Undo264Decoder *undo264_alloc(const Undo264Settings *settings) {
+    Undo264Context *ctx = calloc(1, sizeof(Undo264Context));
+    if (!ctx) return NULL;
+
+    if (settings) {
+        memcpy(&ctx->settings, settings, sizeof(Undo264Settings));
+    } else {
+        undo264_default_settings(&ctx->settings);
+    }
+
+    if (!alloc_members(ctx)) {
+        free_members(ctx);
         free(ctx);
         return NULL;
     }
-
-
-    cavlc_init(ctx, ctx->cavlc);
     dsp_init(ctx);
 
     ctx->pic_pool_initialized = false;
@@ -186,7 +170,6 @@ PUBLIC Undo264Decoder *undo264_alloc(const Undo264Settings *settings) {
 
 
     ctx->initialized = true;
-
 
     return (Undo264Decoder*)ctx;
 }
@@ -319,7 +302,7 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 }
 
 PUBLIC int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uint8_t *end, const uint8_t **next_nal) {
-    if (!dec || !buf || !end) return UNDO264_ERR_INVALID;
+    if (!dec || !buf || !end || !next_nal) return UNDO264_ERR_INVALID;
     if (buf >= end) return UNDO264_END;
 
     Undo264Context *ctx = (Undo264Context*)dec;
@@ -374,54 +357,6 @@ PUBLIC int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uin
     return ctx->err.code;
 }
 
-
-// int decoder_run(Undo264Context *ctx) {
-//     if (!ctx->initialized) return UNDO264_ERR_INTERNAL;
-//
-//     ctx->err.code = UNDO264_OK;
-//     ctx->err.msg[0] = '\0';
-//
-//     if (setjmp(ctx->err_jmp) == 0) {
-//         ctx->jmp_armed = 1;
-//
-//         /* decode stream */
-//         bitreader_init(ctx->nal_br, ctx->data, ctx->data_size);
-//
-//         if (ctx->settings.dump_info) {
-//             write_info_header_json(ctx);
-//         }
-//
-//         https://www.youtube.com/watch?v=RrESvSRNpeo
-//         {
-//             memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
-//
-//             process_curr_nal_payload(ctx->nal_br, ctx);
-//             if (ctx->next_nal_unit->data) {
-//                 dispatch_nal_unit(ctx->next_nal_unit, ctx);
-//
-//                 ctx->next_nal_unit->data = NULL;
-//
-//                 if (bitreader_bits_remaining(ctx->nal_br) > 8 && ctx->prf->total_frames <= (size_t)nb_frames_before_stop) {
-//                     goto https;
-//                 }
-//             }
-//         }
-//
-//         mvc_flush_all(ctx);
-//         fflush(ctx->out_file);
-//
-//
-//         ctx->jmp_armed = 0;
-//         return UNDO264_OK;
-//     }
-//
-//     // error path: we arrive here after longjmp
-//     ctx->jmp_armed = 0;
-//     ctx->failed = 1;
-//     mvc_flush_all(ctx);
-//
-//     return ctx->err.code;
-// }
 
 PUBLIC void undo264_flush(Undo264Decoder *dec) {
     if (!dec) return;
@@ -518,7 +453,7 @@ PRIVATE void decoder_free_metadata(Undo264Context *ctx) {
 }
 
 PUBLIC void undo264_free(Undo264Decoder **dec) {
-    if (*dec == NULL) return;
+    if (!dec || !*dec) return;
 
     Undo264Context *ctx = (Undo264Context*)*dec;
 
