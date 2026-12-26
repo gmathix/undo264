@@ -48,6 +48,8 @@
         "USE_NATIVE_ARCH": "OFF",
         "UNDO264_COMPILER": "clang",
         "BUILD_REPLAY_TARGETS": "ON",
+        "BUILD_CLI": "OFF",
+        "BUILD_TESTS": "OFF",
         "BUILD_TOOLS": "OFF"
       }
     },
@@ -83,5 +85,12 @@
     { "name": "replay_targets", "configurePreset": "replay_targets", "targets": ["replay_asan", "replay_ubsan", "replay_msan"]},
     { "name": "win-release", "configurePreset": "win-release" },
     { "name": "win-debug", "configurePreset": "win-debug" }
+  ],
+  "testPresets": [
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
+    { "name": "debug_sanitize", "configurePreset": "debug_sanitize", "output": { "outputOnFailure": true } },
+    { "name": "win-release", "configurePreset": "win-release", "output": { "outputOnFailure": true } },
+    { "name": "win-debug", "configurePreset": "win-debug", "output": { "outputOnFailure": true } }
   ]
 }

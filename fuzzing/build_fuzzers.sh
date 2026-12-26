@@ -89,7 +89,7 @@ build_one() {
   cmake -S "$ROOT_DIR" -B "$bdir" $gen \
     -DCMAKE_C_COMPILER="$CC_BIN" -DUNDO264_COMPILER=clang \
     -DCMAKE_BUILD_TYPE=$type $type_opts \
-    -DBUILD_FUZZERS=ON -DBUILD_TOOLS=OFF \
+    -DBUILD_FUZZERS=ON -DBUILD_CLI=OFF -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF \
     $san_opts "-DCMAKE_C_FLAGS=$cflags" $EXTRA \
     >"$bdir.cmake.log" 2>&1 \
     || { tail -20 "$bdir.cmake.log" >&2; die "configure failed (log: $bdir.cmake.log)"; }

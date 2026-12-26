@@ -6,6 +6,11 @@
 # Supported targets:   macOS, Linux, Windows (MinGW-w64), WebAssembly (Emscripten)
 # Supported compilers: GNU GCC and LLVM Clang (AppleClang included)
 #
+# Targets:
+#   undo264_lib   the library, libundo264 (public header: include/undo264.h). undo264::undo264 is what other
+#                 projects link to, from find_package(undo264) or add_subdirectory()
+#   undo264       the command line decoder
+#
 # Parameters:
 #   UNDO264_COMPILER   gcc | clang
 #   CMAKE_BUILD_TYPE   Release (default) | Debug | RelWithDebInfo
@@ -15,12 +20,17 @@
 #   ENABLE_ASAN        OFF (default): AddressSanitizer
 #   ENABLE_UBSAN       OFF (default): UndefinedBehaviorSanitizer
 #   ENABLE_MSAN        OFF (default): MemorySanitizer (Clang + Linux only, exclusive with ASan)
+#   BUILD_SHARED_LIBS  OFF (default): static library. ON: shared library, that only exports the public API
+#   BUILD_CLI          ON (default): build the undo264 command line decoder
+#   BUILD_TESTS        ON (default): build the unit tests, run them with ctest
 #   BUILD_TOOLS        ON (default): also build gen_rgb_video / compare_streams
+#                      (these three are OFF by default when undo264 is a subproject)
 #   COPY_MINGW_RUNTIME OFF (default): MinGW only, copy runtime DLLs next to the .exes
 #   BUILD_FUZZERS      OFF (default): build the fuzz_decoder target for AFL++. Configure with
 #                      -DCMAKE_C_COMPILER=afl-clang-fast -DUNDO264_COMPILER=clang
 #                      (fuzzing/build_fuzzers.sh does this for you)
 #   FUZZ_ENGINE        -fsanitize=fuzzer (default): link flags of the fuzzing engine
+#   BUILD_REPLAY_TARGETS OFF (default): build replay_asan / replay_ubsan / replay_msan (Clang on Linux)
 # ==============================================================================
 
 cmake_minimum_required(VERSION 3.20)
@@ -34,13 +44,7 @@ if(NOT UNDO264_COMPILER MATCHES "^(gcc|clang)$")
 endif()
 
 if(NOT CMAKE_C_COMPILER AND NOT DEFINED ENV{CC} AND NOT CMAKE_TOOLCHAIN_FILE)
-    if(UNDO264_COMPILER STREQUAL "auto")
-        if(CMAKE_HOST_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
-            set(CMAKE_C_COMPILER gcc)
-        endif()
-    else()
-        set(CMAKE_C_COMPILER ${UNDO264_COMPILER})
-    endif()
+    set(CMAKE_C_COMPILER ${UNDO264_COMPILER})
 endif()
 
 project(undo264
@@ -76,14 +80,16 @@ endif()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
-# With afl-clang-fast, -fsanitize=fuzzer links AFL++'s own libFuzzer-compatible driver
-# (persistent mode), so fuzz_target.c runs unchanged. With plain clang it is libFuzzer.
-set(FUZZ_ENGINE "-fsanitize=fuzzer" CACHE STRING
-        "Fuzzing engine: -fsanitize=fuzzer (AFL++ via afl-clang-fast, or libFuzzer via clang), or $LIB_FUZZING_ENGINE under OSS-Fuzz/ClusterFuzzLite")
 
+# is undo264 built for itself, or by another project with add_subdirectory() / FetchContent?
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(UNDO264_TOP_LEVEL ON)
+else()
+    set(UNDO264_TOP_LEVEL OFF)
+endif()
 
 # default to a sane build type if none is given (for makefile/ninja only)
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+if(UNDO264_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
     set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo)
 endif()
@@ -93,10 +99,17 @@ option(USE_NATIVE_ARCH "Optimize for the host CPU (-march=native); native builds
 option(ENABLE_ASAN  "Build with AddressSanitizer" OFF)
 option(ENABLE_UBSAN "Build with UndefinedBehaviorSanitizer" OFF)
 option(ENABLE_MSAN  "Build with MemorySanitizer (Clang on Linux only; exclusive with ASan)" OFF)
-option(BUILD_TOOLS "Build gen_rgb_video / compare_streams helper tools" ON)
+option(BUILD_SHARED_LIBS "Build undo264 as a shared library instead of a static one" OFF)
+option(BUILD_CLI   "Build the undo264 command line decoder" ${UNDO264_TOP_LEVEL})
+option(BUILD_TESTS "Build the unit tests (run them with ctest)" ${UNDO264_TOP_LEVEL})
+option(BUILD_TOOLS "Build gen_rgb_video / compare_streams helper tools" ${UNDO264_TOP_LEVEL})
 option(COPY_MINGW_RUNTIME "MinGW: copy runtime DLLs next to the executables after building" OFF)
 option(BUILD_FUZZERS "Build the fuzz_decoder target for AFL++ (needs afl-clang-fast as the C compiler)" OFF)
 option(BUILD_REPLAY_TARGETS "Build replay_asan / replay_ubsan / replay_msan (one sanitizer each; Clang on Linux)" OFF)
+# With afl-clang-fast, -fsanitize=fuzzer links AFL++'s own libFuzzer-compatible driver
+# (persistent mode), so fuzz_target.c runs unchanged. With plain clang it is libFuzzer.
+set(FUZZ_ENGINE "-fsanitize=fuzzer" CACHE STRING
+        "Fuzzing engine: -fsanitize=fuzzer (AFL++ via afl-clang-fast, or libFuzzer via clang), or $LIB_FUZZING_ENGINE under OSS-Fuzz/ClusterFuzzLite")
 
 
 set(UNDO264_SOURCES
@@ -117,30 +130,22 @@ set(UNDO264_SOURCES
         src/util/dump_info.c
         src/dsp_init.c
         src/log.c
-        src/dsp_init.h
-)
-
-# ---- Compile flags -----------------------------------------------------------
-add_library(undo264_warnings INTERFACE)
-target_compile_options(undo264_warnings INTERFACE
-        -Wall -Wextra -Wpedantic
-        -flax-vector-conversions -Wno-override-init
-        $<$<CONFIG:Release>:-O3>
-        $<$<CONFIG:Debug>:-O0 -g3>
 )
 
 # ---- Architecture ------------------------------------------------------------
+# flags of the library only, its header does not depend on them
+set(_arch_flags "")
+set(_arch_defs  "")
 if(UNDO264_OS STREQUAL "wasm")
-    target_compile_options(undo264_warnings INTERFACE -msimd128 -msse4.2 -mavx2)
-    target_compile_definitions(undo264_warnings INTERFACE ARCH_X86=1 WASM)
-elseif(USE_NATIVE_ARCH AND NOT CMAKE_CROSSCOMPILING
-        AND UNDO264_OS MATCHES "^(macos|linux|windows)$")
+    set(_arch_flags -msimd128 -msse4.2 -mavx2)
+    set(_arch_defs  ARCH_X86=1 WASM)
+elseif(USE_NATIVE_ARCH AND NOT CMAKE_CROSSCOMPILING)
     include(CheckCCompilerFlag)
     check_c_compiler_flag(-march=native HAVE_MARCH_NATIVE)
     if(HAVE_MARCH_NATIVE)
-        target_compile_options(undo264_warnings INTERFACE -march=native)
+        set(_arch_flags -march=native)
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|x64")
-            target_compile_definitions(undo264_warnings INTERFACE ARCH_X86=1)
+            set(_arch_defs ARCH_X86=1)
         endif()
     else()
         message(WARNING "USE_NATIVE_ARCH requested but -march=native is unsupported; ignoring")
@@ -148,10 +153,7 @@ elseif(USE_NATIVE_ARCH AND NOT CMAKE_CROSSCOMPILING
 endif()
 
 
-
 # ---- Sanitizers --------------------------------------------------------------
-add_library(undo264_sanitizers INTERFACE)
-
 set(_san "")
 if(ENABLE_ASAN)
     list(APPEND _san address)
@@ -182,6 +184,7 @@ if(ENABLE_MSAN)
 endif()
 
 list(JOIN _san "," _san_list)
+set(_san_flags "")
 if(NOT _san_list STREQUAL "")
     set(_san_flags "-fsanitize=${_san_list}")
     if(ENABLE_ASAN)
@@ -190,29 +193,67 @@ if(NOT _san_list STREQUAL "")
     if(ENABLE_MSAN)
         list(APPEND _san_flags -fPIE -fno-omit-frame-pointer -g)
     endif()
-    target_compile_options(undo264_sanitizers INTERFACE ${_san_flags})
-    target_link_options(undo264_sanitizers INTERFACE ${_san_flags})
 endif()
 
 
 
 # ---- Link flags --------------------------------------------------------------
-add_library(undo264_link INTERFACE)
+set(_link_flags "")
 if(UNDO264_OS STREQUAL "wasm")
     # strict mode, growable memory, and direct host filesystem access under node
-    target_link_options(undo264_link INTERFACE -sSTRICT=1 -sALLOW_MEMORY_GROWTH=1 -sNODERAWFS=1)
+    set(_link_flags -sSTRICT=1 -sALLOW_MEMORY_GROWTH=1 -sNODERAWFS=1)
 elseif(MINGW)
     # Link libgcc statically
-    target_link_options(undo264_link INTERFACE -static-libgcc)
+    set(_link_flags -static-libgcc)
 endif()
 
-# libm: separate library everywhere except Emscripten, where it is built in
-if(UNDO264_OS STREQUAL "wasm")
-    set(UNDO264_LIBM "")
-else()
-    set(UNDO264_LIBM m)
+# libm and pthread (for pthread_once() only, undo264 creates no thread): built in with Emscripten
+set(UNDO264_LIBS "")
+if(NOT UNDO264_OS STREQUAL "wasm")
+    find_package(Threads REQUIRED)
+    set(UNDO264_LIBS m Threads::Threads)
 endif()
 
+
+# ---- Target helpers ----------------------------------------------------------
+# flags of everything that is built here. All PRIVATE: a project that links to undo264 keeps its own warnings and
+# optimization level
+function(undo264_set_flags target)
+    target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wpedantic
+            -flax-vector-conversions -Wno-override-init
+            $<$<CONFIG:Release>:-O3>
+            $<$<CONFIG:Debug>:-O0 -g3>
+            ${_san_flags})
+    target_link_options(${target} PRIVATE ${_link_flags} ${_san_flags})
+endfunction()
+
+# undo264_add_library(<target> [STATIC|SHARED]): one build of the decoder. BUILD_SHARED_LIBS decides if there is no type
+function(undo264_add_library target)
+    add_library(${target} ${ARGN} ${UNDO264_SOURCES})
+    undo264_set_flags(${target})
+    target_compile_options(${target} PRIVATE ${_arch_flags})
+    target_compile_definitions(${target} PRIVATE ${_arch_defs} UNDO264_BUILDING)
+    target_include_directories(${target}
+            PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            PRIVATE src)
+    target_link_libraries(${target} PRIVATE ${UNDO264_LIBS})
+
+    # only what undo264.h marks with UNDO264_API is exported
+    set_target_properties(${target} PROPERTIES C_VISIBILITY_PRESET hidden)
+    get_target_property(_type ${target} TYPE)
+    if(_type STREQUAL "SHARED_LIBRARY")
+        target_compile_definitions(${target} PUBLIC UNDO264_SHARED)
+    endif()
+endfunction()
+
+# undo264_add_executable(<target> <library> <sources>...): <library> can be "" for the tools that do not decode
+function(undo264_add_executable target library)
+    add_executable(${target} ${ARGN})
+    undo264_set_flags(${target})
+    target_link_libraries(${target} PRIVATE ${library})
+    undo264_copy_mingw_runtime(${target})
+endfunction()
 
 function(undo264_copy_mingw_runtime target)
     if(NOT MINGW OR NOT COPY_MINGW_RUNTIME)
@@ -230,60 +271,76 @@ function(undo264_copy_mingw_runtime target)
 endfunction()
 
 
-# ---- Main Target ---------------------------------------------------
-add_library(undo264_core STATIC ${UNDO264_SOURCES})
-target_include_directories(undo264_core PUBLIC include src)
-target_link_libraries(undo264_core PUBLIC
-        ${UNDO264_LIBM} undo264_warnings undo264_sanitizers undo264_link)
-target_compile_definitions(undo264_core PUBLIC
-        $<$<BOOL:${WIN32}>:WIN32>
-        $<$<BOOL:${UNIX}>:UNIX>)
+# ---- Library and command line decoder ----------------------------------------
+undo264_add_library(undo264_lib)
+add_library(undo264::undo264 ALIAS undo264_lib)
+set_target_properties(undo264_lib PROPERTIES
+        OUTPUT_NAME undo264
+        EXPORT_NAME undo264
+        VERSION     ${PROJECT_VERSION}
+        SOVERSION   ${PROJECT_VERSION_MAJOR})
+if(_san_flags)
+    # whatever links to an instrumented library needs the sanitizer runtimes
+    target_link_options(undo264_lib INTERFACE ${_san_flags})
+endif()
 
-add_executable(undo264 src/main.c)
-target_link_libraries(undo264 PRIVATE undo264_core)
-undo264_copy_mingw_runtime(undo264)
+if(BUILD_CLI)
+    undo264_add_executable(undo264 undo264_lib src/main.c)
+endif()
 
 
+# ---- Unit tests --------------------------------------------------------------
+# They test internal functions, which a shared library does not export: they need a static one
+if(BUILD_TESTS)
+    enable_testing()
+    set(_test_lib undo264_lib)
+    if(BUILD_SHARED_LIBS)
+        undo264_add_library(undo264_test_lib STATIC)
+        set(_test_lib undo264_test_lib)
+    endif()
 
+    foreach(_test nal_ext_test ps_test)
+        undo264_add_executable(${_test} ${_test_lib} src/tests/${_test}.c)
+        add_test(NAME ${_test} COMMAND ${_test})
+    endforeach()
+endif()
+
+
+# ---- Fuzz target -------------------------------------------------------------
 if(BUILD_FUZZERS)
     if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "BUILD_FUZZERS needs Clang (use -DCMAKE_C_COMPILER=afl-clang-fast "
                 "-DUNDO264_COMPILER=clang in a fresh build directory, or run fuzzing/build_fuzzers.sh).")
     endif()
-    # afl-clang-fast instruments every source it compiles, so undo264_core is instrumented too
-    add_executable(fuzz_decoder fuzzing/fuzz_target.c)
+    # afl-clang-fast instruments every source it compiles, so the library is instrumented too
     separate_arguments(_fuzz_engine UNIX_COMMAND "${FUZZ_ENGINE}")
-    target_link_libraries(fuzz_decoder PRIVATE undo264_core ${_fuzz_engine})
+    undo264_add_executable(fuzz_decoder undo264_lib fuzzing/fuzz_target.c)
+    target_include_directories(fuzz_decoder PRIVATE src)
+    target_link_libraries(fuzz_decoder PRIVATE ${_fuzz_engine})
 
-    target_compile_options(undo264_core PUBLIC -UNDEBUG)
+    target_compile_options(undo264_lib PRIVATE -UNDEBUG)
 endif()
 
 # ---- Replay targets: one executable per sanitizer ----------------------------
-# Each variant gets its own instrumented copy of the core library, since MSan
+# Each variant gets its own instrumented copy of the library, since MSan
 # needs every translation unit instrumented (mixing would give false positives).
 function(undo264_add_replay_target suffix sanitizer)
-    set(_compile_flags -fsanitize=${sanitizer} -fno-omit-frame-pointer -g)
-    set(_link_flags    -fsanitize=${sanitizer})
+    set(_flags -fsanitize=${sanitizer} -fno-omit-frame-pointer -g)
 
     if(sanitizer STREQUAL "memory")
-        list(APPEND _compile_flags -fsanitize-memory-track-origins=2)  # report where uninit values came from
+        list(APPEND _flags -fsanitize-memory-track-origins=2)  # report where uninit values came from
     elseif(sanitizer STREQUAL "undefined")
-        list(APPEND _compile_flags -fno-sanitize-recover=undefined)    # abort on the first UB, like ASan/MSan
+        list(APPEND _flags -fno-sanitize-recover=undefined)    # abort on the first UB, like ASan/MSan
     endif()
 
-    set(_core undo264_core_${suffix})
-    add_library(${_core} STATIC ${UNDO264_SOURCES})
-    target_include_directories(${_core} PUBLIC src)
-    target_link_libraries(${_core} PUBLIC
-            ${UNDO264_LIBM} undo264_warnings undo264_link)
-    target_compile_definitions(${_core} PUBLIC
-            $<$<BOOL:${WIN32}>:WIN32>
-            $<$<BOOL:${UNIX}>:UNIX>)
-    target_compile_options(${_core} PUBLIC ${_compile_flags} -UNDEBUG)
-    target_link_options(${_core} PUBLIC ${_link_flags})
+    undo264_add_library(undo264_lib_${suffix} STATIC)
+    undo264_add_executable(replay_${suffix} undo264_lib_${suffix} fuzzing/replay_main.c fuzzing/fuzz_target.c)
+    target_include_directories(replay_${suffix} PRIVATE src)
 
-    add_executable(replay_${suffix} fuzzing/replay_main.c fuzzing/fuzz_target.c)
-    target_link_libraries(replay_${suffix} PRIVATE ${_core})
+    foreach(_target undo264_lib_${suffix} replay_${suffix})
+        target_compile_options(${_target} PRIVATE ${_flags} -UNDEBUG)
+    endforeach()
+    target_link_options(replay_${suffix} PRIVATE ${_flags})
 endfunction()
 
 if(BUILD_REPLAY_TARGETS)
@@ -301,43 +358,64 @@ if(BUILD_REPLAY_TARGETS)
 endif()
 
 
-
 # ---- Optional helper tools ---------------------------------------------------
 if(BUILD_TOOLS)
-    add_executable(gen_rgb_video src/tests/gen_rgb_video.c)
-    target_link_libraries(gen_rgb_video PRIVATE ${UNDO264_LIBM} undo264_warnings undo264_link)
-    undo264_copy_mingw_runtime(gen_rgb_video)
-
-    add_executable(compare_streams src/tests/streamcomp.c)
-    target_link_libraries(compare_streams PRIVATE undo264_warnings undo264_link)
-    undo264_copy_mingw_runtime(compare_streams)
-
-    add_executable(nal_ext_test src/tests/nal_ext_test.c)
-    target_link_libraries(nal_ext_test PRIVATE undo264_core)
-    undo264_copy_mingw_runtime(nal_ext_test)
-
-    add_executable(ps_test src/tests/ps_test.c)
-    target_link_libraries(ps_test PRIVATE undo264_core)
-    undo264_copy_mingw_runtime(ps_test)
+    undo264_add_executable(gen_rgb_video "${UNDO264_LIBS}" src/tests/gen_rgb_video.c)
+    undo264_add_executable(compare_streams "" src/tests/streamcomp.c)
 endif()
 
 
 # ---- Install rules -----------------------------------------------------------
 include(GNUInstallDirs)
-install(TARGETS undo264 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-if(UNDO264_OS STREQUAL "wasm")
-    # emcc writes undo264.wasm next to the undo264.js glue file
-    install(FILES "$<TARGET_FILE_DIR:undo264>/undo264.wasm" DESTINATION ${CMAKE_INSTALL_BINDIR})
+include(CMakePackageConfigHelpers)
+
+install(TARGETS undo264_lib EXPORT undo264Targets
+        ARCHIVE  DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY  DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME  DESTINATION ${CMAKE_INSTALL_BINDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES include/undo264.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+# find_package(undo264), which defines undo264::undo264
+set(_package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/undo264)
+install(EXPORT undo264Targets NAMESPACE undo264:: DESTINATION ${_package_dir})
+configure_package_config_file(cmake/undo264Config.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/undo264Config.cmake
+        INSTALL_DESTINATION ${_package_dir})
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/undo264ConfigVersion.cmake
+        VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/undo264Config.cmake ${CMAKE_CURRENT_BINARY_DIR}/undo264ConfigVersion.cmake
+        DESTINATION ${_package_dir})
+
+# pkg-config. The prefix is relative to the .pc file, as it is only known by cmake --install
+file(RELATIVE_PATH UNDO264_PC_PREFIX "/prefix/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/prefix")
+string(REGEX REPLACE "/$" "" UNDO264_PC_PREFIX "${UNDO264_PC_PREFIX}")
+if(WIN32 AND BUILD_SHARED_LIBS)
+    set(UNDO264_PC_CFLAGS " -DUNDO264_SHARED")
+endif()
+configure_file(cmake/undo264.pc.in ${CMAKE_CURRENT_BINARY_DIR}/undo264.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/undo264.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+if(BUILD_CLI)
+    install(TARGETS undo264 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    if(UNDO264_OS STREQUAL "wasm")
+        # emcc writes undo264.wasm next to the undo264.js glue file
+        install(FILES "$<TARGET_FILE_DIR:undo264>/undo264.wasm" DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
 endif()
 
 
 # ---- Configuration summary (cf. `make help` in edge264) ------------------------
-if(HAVE_MARCH_NATIVE)
+if("-march=native" IN_LIST _arch_flags)
     set(_native yes)
 else()
     set(_native no)
 endif()
+if(BUILD_SHARED_LIBS)
+    set(_type shared)
+else()
+    set(_type static)
+endif()
 message(STATUS "undo264 ${PROJECT_VERSION}: OS=${UNDO264_OS}"
         " compiler=${CMAKE_C_COMPILER_ID} (${CMAKE_C_COMPILER}) [UNDO264_COMPILER=${UNDO264_COMPILER}]"
-        " build=${CMAKE_BUILD_TYPE} native=${_native}"
-        " sanitize='${_san_list}' tools=${BUILD_TOOLS}")
+        " build=${CMAKE_BUILD_TYPE} library=${_type} native=${_native} sanitize='${_san_list}'"
+        " cli=${BUILD_CLI} tests=${BUILD_TESTS} tools=${BUILD_TOOLS}")

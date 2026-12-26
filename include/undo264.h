@@ -50,6 +50,20 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* the symbols of the shared library. UNDO264_SHARED must be defined to use it on Windows, the CMake target and the
+ * pkg-config file do it */
+#if defined(_WIN32) && defined(UNDO264_SHARED)
+#  ifdef UNDO264_BUILDING
+#    define UNDO264_API __declspec(dllexport)
+#  else
+#    define UNDO264_API __declspec(dllimport)
+#  endif
+#elif defined(__GNUC__)
+#  define UNDO264_API __attribute__((visibility("default")))
+#else
+#  define UNDO264_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -80,7 +94,7 @@ typedef enum Undo264Status {
 } Undo264Status ;
 
 /* static string describing a status code */
-const char *undo264_status_string(int status);
+UNDO264_API const char *undo264_status_string(int status);
 
 
 
@@ -135,7 +149,7 @@ typedef struct Undo264Settings {
 
 /* all_views = false, deblock = true, dump_info = false, simd = UNDO264_SIMD_ALL, verbosity = UNDO264_LOG_QUIET,
  * log_callback = NULL. Always start from these values: a later version may add settings. */
-void undo264_default_settings(Undo264Settings *settings);
+UNDO264_API void undo264_default_settings(Undo264Settings *settings);
 
 
 
@@ -146,14 +160,14 @@ void undo264_default_settings(Undo264Settings *settings);
 typedef struct Undo264Decoder Undo264Decoder;   // opaque
 
 /* settings may be NULL for the defaults. Returns NULL if out of memory. */
-Undo264Decoder *undo264_alloc(const Undo264Settings *settings);
+UNDO264_API Undo264Decoder *undo264_alloc(const Undo264Settings *settings);
 
 /* frees the decoder and everything it handed out (pictures, dumps), and sets *dec to NULL. *dec may be NULL. */
-void undo264_free(Undo264Decoder **dec);
+UNDO264_API void undo264_free(Undo264Decoder **dec);
 
 /* drops all the decoding state (DPBs, pending frames, the current picture, a sticky error) but keeps the parameter
  * sets, e.g. before jumping to another IDR picture of the same stream. Invalidates every picture and dump. */
-void undo264_reset(Undo264Decoder *dec);
+UNDO264_API void undo264_reset(Undo264Decoder *dec);
 
 
 
@@ -163,7 +177,7 @@ void undo264_reset(Undo264Decoder *dec);
 
 /* returns a pointer to the first byte following the first start code (00 00 01) in [buf, end), or end if there is
  * none. Use it once to find the first NAL unit of a buffer, undo264_decode_nal() then gives the next ones. */
-const uint8_t *undo264_find_start_code(const uint8_t *buf, const uint8_t *end);
+UNDO264_API const uint8_t *undo264_find_start_code(const uint8_t *buf, const uint8_t *end);
 
 /* decodes the NAL unit whose header byte is at buf. It ends at the next start code, or at end. On return, *next_nal
  * points to the header byte of the following NAL unit (or end), and can be passed back as buf.
@@ -177,15 +191,15 @@ const uint8_t *undo264_find_start_code(const uint8_t *buf, const uint8_t *end);
  *   UNDO264_ERR_*   the decoder stops: the error is sticky, every following call returns it until undo264_reset().
  *                   Frames that were already ready can still be fetched. undo264_error_message() tells more.
  */
-int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uint8_t *end, const uint8_t **next_nal);
+UNDO264_API int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uint8_t *end, const uint8_t **next_nal);
 
 /* end of the stream: every picture still in the DPBs becomes ready for output. Once they are all fetched, the get_*
  * functions return UNDO264_END. A picture whose last slices are missing is dropped. Decoding a NAL unit afterwards
  * starts a new stream, whose decode_idx and output_idx continue those of the previous one. */
-void undo264_flush(Undo264Decoder *dec);
+UNDO264_API void undo264_flush(Undo264Decoder *dec);
 
 /* description of the last error, "" if there was none. Valid until the next call. */
-const char *undo264_error_message(const Undo264Decoder *dec);
+UNDO264_API const char *undo264_error_message(const Undo264Decoder *dec);
 
 
 
@@ -198,12 +212,12 @@ const char *undo264_error_message(const Undo264Decoder *dec);
  * --------------------------------------------------------------------------------------------------------------- */
 
 /* takes effect from the next access unit whose decoding starts */
-void undo264_set_dump_info(Undo264Decoder *dec, bool enable);
+UNDO264_API void undo264_set_dump_info(Undo264Decoder *dec, bool enable);
 
 /* the "info" record: schema version, the decoder settings at the time of the first call, and the tables that map the
  * codes used in the picture records to names (mb types, intra modes ...). NULL if out of memory. Owned by the decoder,
  * valid until undo264_free(). */
-const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len);
+UNDO264_API const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len);
 
 /* dump of the picture returned by the last successful undo264_get_frame() call, NULL if its frame was not dumped
  * (or no picture was returned yet, or out of memory). It is a series of newline-terminated JSON records ("JSON lines"):
@@ -216,7 +230,7 @@ const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len);
  * Concatenating the header and the dumps of all the base view pictures gives a file the viewer can load.
  * The string is NUL-terminated, *len (if len is not NULL) gets its length without the NUL. It is owned by the
  * decoder and stays valid as long as the picture does (see undo264_get_frame()). */
-const char *undo264_get_picture_dump(Undo264Decoder *dec, size_t *len);
+UNDO264_API const char *undo264_get_picture_dump(Undo264Decoder *dec, size_t *len);
 
 
 
@@ -257,7 +271,7 @@ typedef struct Undo264Picture {
 
 /* describes the frame of the next picture undo264_get_frame() will return, without returning it.
  * Returns UNDO264_OK, UNDO264_AGAIN (no frame ready), or UNDO264_END (flushed and drained). */
-int undo264_get_next_frame_info(Undo264Decoder *dec, Undo264FrameInfo *info);
+UNDO264_API int undo264_get_next_frame_info(Undo264Decoder *dec, Undo264FrameInfo *info);
 
 /* returns the next picture in output order: the pictures of a frame come one after the other, base view first, so
  * a frame takes info.num_views calls. Returns UNDO264_OK, UNDO264_AGAIN or UNDO264_END as above, *out being left
@@ -266,7 +280,7 @@ int undo264_get_next_frame_info(Undo264Decoder *dec, Undo264FrameInfo *info);
  * The samples (and the dump) of all the pictures of a frame stay valid until the first picture of the next frame is
  * returned, or until undo264_reset() / undo264_free(), so all the views of a frame can be used together. Decoding
  * NAL units in between does not invalidate them. */
-int undo264_get_frame(Undo264Decoder *dec, Undo264Picture *out);
+UNDO264_API int undo264_get_frame(Undo264Decoder *dec, Undo264Picture *out);
 
 
 #ifdef __cplusplus

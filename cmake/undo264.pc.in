@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@UNDO264_PC_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: undo264
+Description: @PROJECT_DESCRIPTION@
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lundo264
+Libs.private: -lm -pthread
+Cflags: -I${includedir}@UNDO264_PC_CFLAGS@
