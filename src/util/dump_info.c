@@ -172,14 +172,12 @@ void write_info_header_json(const Undo264Context *ctx) {
 
     sb_kv_str(&sb, "schema_version", "1.0");
 
-    sb_open   (&sb, "decoding_cli_options", '{');
-    sb_kv_bool(&sb, "--monochrome",  ctx->cli_options->dump_monochrome);
-    sb_kv_bool(&sb, "--dump-frames", ctx->cli_options->dump_frames);
-    sb_kv_bool(&sb, "--dump-info",   ctx->cli_options->dump_info);
-    sb_kv_bool(&sb, "--no-deblock", !ctx->cli_options->deblock);
-    sb_kv_bool(&sb, "--no-simd",    !ctx->cli_options->use_simd);
-    sb_kv_bool(&sb, "--no-sse",     !ctx->cli_options->use_sse);
-    sb_kv_bool(&sb, "--no-avx2",    !ctx->cli_options->use_avx2);
+    sb_open   (&sb, "undo264 settings", '{');
+    sb_kv_bool(&sb, "dump_info",   ctx->settings.dump_info);
+    sb_kv_bool(&sb, "deblock", ctx->settings.deblock);
+    sb_kv_bool(&sb, "SIMD_ALL", ctx->settings.simd & UNDO264_SIMD_ALL);
+    sb_kv_bool(&sb, "SIMD_SSE", ctx->settings.simd & UNDO264_SIMD_SSE);
+    sb_kv_bool(&sb, "SIMD_AVX2", ctx->settings.simd & UNDO264_SIMD_AVX2);
     sb_close(&sb, '}');
 
     put_string_array(&sb, "mb_types_code",                mb_types_code,                10);

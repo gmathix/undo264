@@ -14,13 +14,14 @@
 #include "util/sliceutil.h"
 #include "dpb.h"
 #include "mvc.h"
-#include "tests/profiler.h"
 
 
 
 typedef struct SliceHeader {
     SPS *sps;
     PPS *pps;
+
+    int nal_type;
 
     /* position of the MMCO syntax structure in the slice NAL */
     size_t mmco_position_bits; // byte_pos*8 + bit_pos
@@ -188,7 +189,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
 
     if (first_mb == 0) {
         ctx->curr_pic = pic_pool_get(ctx->pool);
-        DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO_ERR_LIMIT, "no free picture in the pool (corrupted stream?)");
+        DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO264_ERR_LIMIT, "no free picture in the pool (corrupted stream?)");
         mvc_begin_picture(ctx, ctx->curr_pic, nal_unit);
     }
     ctx->mvc->prefix_valid = false; // consumed by the first slice of the picture, only applies to one slice
@@ -310,7 +311,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
             /* 7.4.3: 0 to 15 for the frame coding that undo264 decodes. The reference lists have room for
              * one entry more than that, which the modification processes need */
             DEC_CHECK(ctx, sh->num_ref_idx_l0_active_minus1 < MAX_NUM_REF_PICTURES &&
-                           sh->num_ref_idx_l1_active_minus1 < MAX_NUM_REF_PICTURES, UNDO_ERR_BITSTREAM,
+                           sh->num_ref_idx_l1_active_minus1 < MAX_NUM_REF_PICTURES, UNDO264_ERR_BITSTREAM,
                 "num_ref_idx_lX_active_minus1 out of range (0-%d): %u, %u", MAX_NUM_REF_PICTURES - 1,
                 sh->num_ref_idx_l0_active_minus1, sh->num_ref_idx_l1_active_minus1);
         } else {
@@ -343,7 +344,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
         // calculate POC only now, because MMCO 5 can occur and infer POC = 0
         derive_poc(ctx->dpb, ctx->curr_pic);
         #ifdef VERBOSE_LOG
-                printf(" POC : %d\n", ctx->curr_pic->poc);
+                printf(" POC : %d\n\n", ctx->curr_pic->poc);
         #endif
     }
 

@@ -149,7 +149,7 @@ static size_t build_pps(BW *w, int pps_id, int sps_id, int t8x8, int pic_matrix,
 typedef int (*DecFn)(Undo264Context *);
 static int run(Undo264Context *ctx, DecFn fn, const BW *w, size_t size) {
     bitreader_init(ctx->br, w->buf, size);
-    ctx->err.code = UNDO_OK;
+    ctx->err.code = UNDO264_OK;
     if (setjmp(ctx->err_jmp) == 0) { fn(ctx); return 0; }
     return ctx->err.code;
 }
@@ -216,16 +216,16 @@ static void test_subset_sps(Undo264Context *ctx) {
 
     /* malformed */
     n = build_subset_sps(&w, &ss, 0, 1);
-    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO_ERR_BITSTREAM, "bit_equal_to_one = 0 must fail");
+    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO264_ERR_BITSTREAM, "bit_equal_to_one = 0 must fail");
     n = build_subset_sps(&w, &ss, 1, 40);
-    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO_ERR_UNSUPPORTED, "too many views must be unsupported");
+    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO264_ERR_UNSUPPORTED, "too many views must be unsupported");
     n = build_subset_sps(&w, &ss, 1, 1500);
-    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO_ERR_BITSTREAM, "num_views_minus1 > 1023 must fail");
+    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO264_ERR_BITSTREAM, "num_views_minus1 > 1023 must fail");
 
     /* a base SPS in a profile that only subset SPS may have is still rejected */
     SpsDesc bad = { .profile = PROFILE_STEREO_HIGH, .sps_id = 1 };
     memset(&w, 0, sizeof w); put_sps_data(&w, &bad); n = finish(&w);
-    CHECK_(run(ctx, decode_sps, &w, n) == UNDO_ERR_UNSUPPORTED, "profile 128 in a NAL 7 SPS must be unsupported");
+    CHECK_(run(ctx, decode_sps, &w, n) == UNDO264_ERR_UNSUPPORTED, "profile 128 in a NAL 7 SPS must be unsupported");
     ps->sps = active;   // that failed parse installed itself, like any failing SPS did before
 }
 
@@ -297,9 +297,9 @@ static void test_pps_and_scaling(Undo264Context *ctx) {
     n = build_pps(&w, 6, 9, 0, 0, none);
     CHECK_(run(ctx, decode_pps, &w, n) == 0 && ps->sps_list[9] == NULL, "PPS referring to a subset SPS only");
     n = build_pps(&w, 7, 11, 0, 0, none);
-    CHECK_(run(ctx, decode_pps, &w, n) == UNDO_ERR_BITSTREAM, "PPS referring to nothing");
+    CHECK_(run(ctx, decode_pps, &w, n) == UNDO264_ERR_BITSTREAM, "PPS referring to nothing");
     n = build_pps(&w, MAX_PPS_COUNT, 2, 0, 0, none);
-    CHECK_(run(ctx, decode_pps, &w, n) == UNDO_ERR_BITSTREAM, "pps_id == MAX_PPS_COUNT must fail (was an out of bounds write)");
+    CHECK_(run(ctx, decode_pps, &w, n) == UNDO264_ERR_BITSTREAM, "pps_id == MAX_PPS_COUNT must fail (was an out of bounds write)");
 
     /* ps_activate_scaling: tables follow the (SPS, PPS) pair, and are redone when a parameter set is re-sent */
     ps_activate_scaling(ctx, b, pps);
@@ -329,12 +329,12 @@ static void test_stream(Undo264Context *ctx, const char *arg) {
     bitreader_init(ctx->nal_br, data, size);
     while (bitreader_bits_remaining(ctx->nal_br) > 8) {
         memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
-        find_next_nal_unit(ctx->nal_br, ctx);
+        process_curr_nal_payload(ctx->nal_br, ctx);
         NalUnit *nal = ctx->next_nal_unit;
         if (!nal->data) break;
         if (nal->type == NAL_SPS) {
             bitreader_init(ctx->br, nal_payload(nal), nal_payload_size(nal));
-            ctx->err.code = UNDO_OK;
+            ctx->err.code = UNDO264_OK;
             if (setjmp(ctx->err_jmp) == 0) {
                 decode_sps(ctx);
                 nsps++;

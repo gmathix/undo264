@@ -734,7 +734,7 @@ void intra_pred_4x4(Macroblock *mb, int blkIdx, int pred_mode, const Undo264Cont
 
     if (a_av) {
         for (int y = 0; y < 4; y++)
-            left[y+1] = luma[(base_y + y)*stride + base_x- 1];
+            left[y+1] = luma[(base_y + y)*stride + base_x - 1];
     }
     if (b_av) {
         for (int x = 0; x < 4; x++)

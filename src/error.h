@@ -7,10 +7,11 @@
 
 
 #include "global.h"
+#include "../include/undo264.h"
 #include <setjmp.h>
 #include <stdarg.h>
 
-/* features out of undo264's scope, returning UNDO_ERR_UNSUPPORTED :
+/* features out of undo264's scope, returning UNDO264_ERR_UNSUPPORTED :
  * - Field coding
  * - MBAFF/PAFF
  * - Profiles : CAVLC 4:4:4, High 10-bit, High 4:2:2, High 4:4:4
@@ -19,13 +20,13 @@
  */
 
 typedef struct {
-    undo_status code;
-    char        msg[256];
-    const char *file;
-    int         line;
+    Undo264Status code;
+    char          msg[256];
+    const char   *file;
+    int           line;
 } DecError ;
 
-void fail(DecError *err, jmp_buf *err_jmp, undo_status code, const char *file, int line, const char *fmt, ...);
+void fail(DecError *err, jmp_buf *err_jmp, Undo264Status code, const char *file, int line, const char *fmt, ...);
 
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define FAIL(err, jmp, code, ...) \

@@ -100,11 +100,11 @@ option(BUILD_REPLAY_TARGETS "Build replay_asan / replay_ubsan / replay_msan (one
 
 
 set(UNDO264_SOURCES
+        src/undo264.c
         src/intra.c
         src/annexb.c
         src/error.c
         src/ps.c
-        src/undo264.c
         src/mb.c
         src/cavlc.c
         src/vlc.c
@@ -115,7 +115,6 @@ set(UNDO264_SOURCES
         src/loopfilter.c
         src/cabac.c
         src/util/dump_info.c
-        src/tests/profiler.c
         src/dsp_init.c
         src/dsp_init.h
 )

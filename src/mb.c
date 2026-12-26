@@ -11,7 +11,7 @@
 #include "intra.h"
 #include "mvpred.c"
 
-#include "tests/profiler.h"
+
 #include "util/sliceutil.h"
 #include "util/expgolomb.h"
 #include "util/mbutil.h"

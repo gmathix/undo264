@@ -79,7 +79,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     if (sps->sps_id >= MAX_SPS_COUNT) {
         unsigned bad_id = sps->sps_id;
         free(sps); // not installed anywhere yet, and DEC_FAIL does not return. (same address for a SubsetSPS)
-        DEC_FAIL(ctx, UNDO_ERR_BITSTREAM,
+        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM,
             "sps_id %u out of range, max is %d", bad_id, MAX_SPS_COUNT);
         return SPS_PARSED;
     }
@@ -102,7 +102,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
         DEC_CHECK(ctx,
             (profile_idc == PROFILE_BASELINE || profile_idc == PROFILE_MAIN ||
              profile_idc == PROFILE_EXTENDED || profile_idc == PROFILE_HIGH),
-             UNDO_ERR_UNSUPPORTED,
+             UNDO264_ERR_UNSUPPORTED,
              "profile_idc %d (%s) is not supported", profile_idc, profile_to_string(profile_idc));
     }
     ps->generation++;
@@ -150,14 +150,14 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     DEC_CHECK(ctx,
         ((sps->log2_max_frame_num_minus4+4) >= MIN_LOG2_MAX_FRAME_NUM &&
          (sps->log2_max_frame_num_minus4+4) <= MAX_LOG2_MAX_FRAME_NUM),
-        UNDO_ERR_BITSTREAM,
+        UNDO264_ERR_BITSTREAM,
         "log2_max_frame_num_minus4 out of range(0-12): %d\n", sps->log2_max_frame_num_minus4);
 
     sps->poc_type = read_ue(br);
     if (sps->poc_type == 0) {
         sps->log2_max_poc_lsb_minus4 = read_ue(br);
     } else if (sps->poc_type == 1) {
-        DEC_FAIL(ctx, UNDO_ERR_UNSUPPORTED, "POC type 1 not supported\n");
+        DEC_FAIL(ctx, UNDO264_ERR_UNSUPPORTED, "POC type 1 not supported\n");
 
         // leaving them in case I decide to implement POC 1 later
         sps->delta_pic_order_always_zero_flag      = read_u(br, 1);
@@ -171,7 +171,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
         }
 
     } else if (sps->poc_type != 2) {
-        DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid poc type: %d\n", sps->poc_type);
+        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid poc type: %d\n", sps->poc_type);
     }
 
 
@@ -183,7 +183,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     sps->pic_height_in_map_units_minus1 = read_ue(br);
     sps->frame_mbs_only_flag = read_u(br, 1);
 
-    DEC_CHECK(ctx, sps->frame_mbs_only_flag, UNDO_ERR_UNSUPPORTED,
+    DEC_CHECK(ctx, sps->frame_mbs_only_flag, UNDO264_ERR_UNSUPPORTED,
         "field coding is not supported");
 
 
@@ -211,7 +211,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
             (crop_left + crop_right ) * step_x >= width ||
             (crop_top  + crop_bottom) * step_y >= height)
         {
-            DEC_FAIL(ctx, UNDO_ERR_BITSTREAM,
+            DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM,
                 "crop values invalid %d %d %d %d / %d %d\n", crop_left, crop_right, crop_top, crop_bottom, width, height);
         }
 
@@ -252,7 +252,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 /* 7.3.2.1.1 */
 int decode_sps(Undo264Context *ctx) {
     #ifdef VERBOSE_LOG
-        printf("READING SPS\n");
+        printf("READING SPS\n\n");
     #endif
 
     SPS *sps = calloc_check(1, sizeof(SPS), ctx);
@@ -271,15 +271,15 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
     BitReader *br = ctx->br;
 
     unsigned num_views_minus1 = read_ue(br);
-    DEC_CHECK(ctx, num_views_minus1 <= 1023, UNDO_ERR_BITSTREAM,
+    DEC_CHECK(ctx, num_views_minus1 <= 1023, UNDO264_ERR_BITSTREAM,
         "num_views_minus1 out of range (0-1023): %u", num_views_minus1);
-    DEC_CHECK(ctx, num_views_minus1 < MAX_MVC_VIEWS, UNDO_ERR_UNSUPPORTED,
+    DEC_CHECK(ctx, num_views_minus1 < MAX_MVC_VIEWS, UNDO264_ERR_UNSUPPORTED,
         "%u views, undo264 supports up to %d", num_views_minus1 + 1, MAX_MVC_VIEWS);
     mvc->num_views = num_views_minus1 + 1;
 
     for (unsigned i = 0; i < mvc->num_views; i++) {
         unsigned view_id = read_ue(br);
-        DEC_CHECK(ctx, view_id <= 1023, UNDO_ERR_BITSTREAM, "view_id out of range (0-1023): %u", view_id);
+        DEC_CHECK(ctx, view_id <= 1023, UNDO264_ERR_BITSTREAM, "view_id out of range (0-1023): %u", view_id);
         mvc->view_id[i] = view_id;
     }
 
@@ -291,13 +291,13 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
                 unsigned num_refs = read_ue(br);
                 /* the bound is Min(15, num_views_minus1) */
                 DEC_CHECK(ctx, num_refs <= MAX_INTER_VIEW_REFS && num_refs <= num_views_minus1,
-                    UNDO_ERR_BITSTREAM, "num_%sanchor_refs_l%d[%u] out of range: %u",
+                    UNDO264_ERR_BITSTREAM, "num_%sanchor_refs_l%d[%u] out of range: %u",
                     anchor ? "" : "non_", list, i, num_refs);
 
                 uint16_t *refs = anchor ? mvc->anchor_ref[i][list] : mvc->non_anchor_ref[i][list];
                 for (unsigned j = 0; j < num_refs; j++) {
                     unsigned ref_view_id = read_ue(br);
-                    DEC_CHECK(ctx, ref_view_id <= 1023, UNDO_ERR_BITSTREAM,
+                    DEC_CHECK(ctx, ref_view_id <= 1023, UNDO264_ERR_BITSTREAM,
                         "inter-view reference view_id out of range (0-1023): %u", ref_view_id);
                     refs[j] = ref_view_id;
                 }
@@ -310,17 +310,17 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
     /* level values and the operation points they apply to: not needed to decode, parsed to validate them
      * and stay aligned (the SPS ends right after) */
     unsigned num_level_values_signalled_minus1 = read_ue(br);
-    DEC_CHECK(ctx, num_level_values_signalled_minus1 <= 63, UNDO_ERR_BITSTREAM,
+    DEC_CHECK(ctx, num_level_values_signalled_minus1 <= 63, UNDO264_ERR_BITSTREAM,
         "num_level_values_signalled_minus1 out of range (0-63): %u", num_level_values_signalled_minus1);
     for (unsigned i = 0; i <= num_level_values_signalled_minus1; i++) {
         read_u(br, 8); // level_idc[i]
         unsigned num_applicable_ops_minus1 = read_ue(br);
-        DEC_CHECK(ctx, num_applicable_ops_minus1 <= 1023, UNDO_ERR_BITSTREAM,
+        DEC_CHECK(ctx, num_applicable_ops_minus1 <= 1023, UNDO264_ERR_BITSTREAM,
             "num_applicable_ops_minus1 out of range (0-1023): %u", num_applicable_ops_minus1);
         for (unsigned j = 0; j <= num_applicable_ops_minus1; j++) {
             read_u(br, 3); // applicable_op_temporal_id
             unsigned num_target_views_minus1 = read_ue(br);
-            DEC_CHECK(ctx, num_target_views_minus1 <= 1023, UNDO_ERR_BITSTREAM,
+            DEC_CHECK(ctx, num_target_views_minus1 <= 1023, UNDO264_ERR_BITSTREAM,
                 "applicable_op_num_target_views_minus1 out of range (0-1023): %u", num_target_views_minus1);
             for (unsigned k = 0; k <= num_target_views_minus1; k++) {
                 read_ue(br); // applicable_op_target_view_id
@@ -334,7 +334,7 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
 /* 7.3.2.1.3 / G.7.3.2.1.3: subset_seq_parameter_set_rbsp() */
 int decode_subset_sps(Undo264Context *ctx) {
     #ifdef VERBOSE_LOG
-        printf("READING SUBSET SPS\n");
+        printf("READING SUBSET SPS\n\n");
     #endif
 
     BitReader *br = ctx->br;
@@ -348,7 +348,7 @@ int decode_subset_sps(Undo264Context *ctx) {
 
     /* only reached for the profiles of profile_is_supported_mvc(), the others have a different extension */
     unsigned bit_equal_to_one = read_u(br, 1);
-    DEC_CHECK(ctx, bit_equal_to_one == 1, UNDO_ERR_BITSTREAM,
+    DEC_CHECK(ctx, bit_equal_to_one == 1, UNDO264_ERR_BITSTREAM,
         "bit_equal_to_one is 0 in subset SPS, the SPS data was probably misparsed");
 
     parse_sps_mvc_extension(ctx, &ssps->mvc);
@@ -362,7 +362,7 @@ int decode_subset_sps(Undo264Context *ctx) {
 /* 7.3.2.2 */
 int decode_pps(Undo264Context *ctx) {
     #ifdef VERBOSE_LOG
-        printf("READING PPS\n");
+        printf("READING PPS\n\n");
     #endif
 
     BitReader *br = ctx->br;
@@ -370,7 +370,7 @@ int decode_pps(Undo264Context *ctx) {
 
     unsigned pps_id = read_ue(br);
     if (pps_id >= MAX_PPS_COUNT) {
-        DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "pps id out of range 0-%d: %u\n", MAX_PPS_COUNT - 1, pps_id);
+        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "pps id out of range 0-%d: %u\n", MAX_PPS_COUNT - 1, pps_id);
     }
 
     PPS *pps = calloc_check(1, sizeof(PPS), ctx);
@@ -386,14 +386,14 @@ int decode_pps(Undo264Context *ctx) {
      * so it is valid if either exists */
     pps->sps_id = read_ue(br);
     DEC_CHECK(ctx, (pps->sps_id < MAX_SPS_COUNT && (ps->sps_list[pps->sps_id] || ps->subset_sps_list[pps->sps_id])),
-        UNDO_ERR_BITSTREAM, "invalid sps referenced : %d\n", pps->sps_id);
+        UNDO264_ERR_BITSTREAM, "invalid sps referenced : %d\n", pps->sps_id);
 
     pps->cabac_flag = read_u(br, 1);
 
     pps->bottom_field_pic_order_in_frame_present_flag = read_u(br, 1);
     pps->num_slice_groups_minus1 = read_ue(br);
 
-    DEC_CHECK(ctx, pps->num_slice_groups_minus1 == 0, UNDO_ERR_UNSUPPORTED,
+    DEC_CHECK(ctx, pps->num_slice_groups_minus1 == 0, UNDO264_ERR_UNSUPPORTED,
         "mutliple slice groups not supported");
 
 
@@ -402,7 +402,7 @@ int decode_pps(Undo264Context *ctx) {
     pps->num_ref_idx_l1_default_active_minus1      = read_ue(br);
     /* 7.4.2.2: 0 to 31, and 0 to 15 for the frame coding that undo264 decodes (7.4.3) */
     DEC_CHECK(ctx, pps->num_ref_idx_l0_default_active_minus1 < MAX_NUM_REF_PICTURES &&
-                   pps->num_ref_idx_l1_default_active_minus1 < MAX_NUM_REF_PICTURES, UNDO_ERR_BITSTREAM,
+                   pps->num_ref_idx_l1_default_active_minus1 < MAX_NUM_REF_PICTURES, UNDO264_ERR_BITSTREAM,
         "num_ref_idx_lX_default_active_minus1 out of range (0-%d): %u, %u", MAX_NUM_REF_PICTURES - 1,
         pps->num_ref_idx_l0_default_active_minus1, pps->num_ref_idx_l1_default_active_minus1);
     pps->weighted_pred_flag                        = read_u(br, 1);
@@ -520,7 +520,7 @@ static void decode_hrd_parameters(Undo264Context *ctx) {
     BitReader *br = ctx->br;
 
     unsigned cpb_cnt_minus1 = read_ue(br);
-    DEC_CHECK(ctx, cpb_cnt_minus1 <= 31, UNDO_ERR_BITSTREAM,
+    DEC_CHECK(ctx, cpb_cnt_minus1 <= 31, UNDO264_ERR_BITSTREAM,
         "cpb_cnt_minus1 out of range (0-31): %u", cpb_cnt_minus1);
 
     read_u(br, 4); // bit_rate_scale

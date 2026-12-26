@@ -19,25 +19,25 @@ static int get_max_pic_size_mbs(SPS *sps, Undo264Context *ctx) {
         return 99;
     } else {
         switch (sps->level_idc) {
-            case  9: return 99;
+            case  9:
             case 10: return 99;
-            case 11: return 396;
-            case 12: return 396;
-            case 13: return 396;
+            case 11:
+            case 12:
+            case 13:
             case 20: return 396;
             case 21: return 792;
-            case 22: return 1620;
+            case 22:
             case 30: return 1620;
             case 31: return 3600;
             case 32: return 5120;
-            case 40: return 8192;
+            case 40:
             case 41: return 8192;
             case 42: return 8704;
             case 50: return 22080;
-            case 51: return 36864;
+            case 51: 
             case 52: return 36864;
             default: {
-                DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid level_idc: %d", sps->level_idc);
+                DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid level_idc: %d", sps->level_idc);
                 return -1;
             }
         }
@@ -48,7 +48,7 @@ static int get_max_pic_size_mbs(SPS *sps, Undo264Context *ctx) {
 Picture *picture_alloc(SPS *sps, Undo264Context *ctx) {
     int num_mbs = (int32_t)sps->pic_width_in_mbs * (int32_t)sps->pic_height_in_map_units;
     int max_size = get_max_pic_size_mbs(sps, ctx);
-    DEC_CHECK(ctx, num_mbs <= max_size, UNDO_ERR_LIMIT,
+    DEC_CHECK(ctx, num_mbs <= max_size, UNDO264_ERR_LIMIT,
         "SPS requested picture size exceeds max size defined by level_idc (max %d, got %d)", max_size, num_mbs)
 
     Picture *p  = calloc_check(1, sizeof(Picture), ctx);
@@ -77,7 +77,7 @@ Picture *picture_alloc(SPS *sps, Undo264Context *ctx) {
 
     p->sh = calloc_check(1, sizeof(SliceHeader), ctx);
 
-    if (ctx->cli_options->dump_info)
+    if (ctx->settings.dump_info)
         p->json_payload = make_picture_json_payload(ctx);
     else
         p->json_payload = NULL;
@@ -149,7 +149,7 @@ static FILE *view_out_file(Undo264Context *ctx, int view_idx) {
 
     FILE *f = fopen(path, "wb");
     free(path);
-    DEC_CHECK(ctx, f != NULL, UNDO_ERR_OTHER, "cannot open the output file of view %d", view_idx);
+    DEC_CHECK(ctx, f != NULL, UNDO264_ERR_INVALID, "cannot open the output file of view %d", view_idx);
     ctx->view_out_files[view_idx] = f;
     return f;
 }

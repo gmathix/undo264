@@ -87,7 +87,7 @@ static void check_view_sps(Undo264Context *ctx, const SPS *view) {
         view->bit_depth_chroma_minus8 == base->bit_depth_chroma_minus8 &&
         view->crop_left_offset == base->crop_left_offset && view->crop_right_offset == base->crop_right_offset &&
         view->crop_top_offset == base->crop_top_offset && view->crop_bottom_offset == base->crop_bottom_offset,
-        UNDO_ERR_UNSUPPORTED, "a non-base view has other dimensions than the base view");
+        UNDO264_ERR_UNSUPPORTED, "a non-base view has other dimensions than the base view");
 }
 
 bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {

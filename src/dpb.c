@@ -22,7 +22,6 @@
 #include "error.h"
 #include "slice.h"
 
-#include "tests/profiler.h"
 #include "util/dump_info.h"
 #include "util/expgolomb.h"
 #include "util/formulas.h"
@@ -163,7 +162,7 @@ void derive_poc(DPB *dpb, Picture *pic) {
          * in fact, many hardware decoders have had bugs specifically in their type 1 implementation,
          * just because there is so little content out there to test with
          *
-         * this path shouldn't be reached anyway, as undo264 return UNDO_UNSUPPORTED error in SPS parsing on POC type 1
+         * this path shouldn't be reached anyway, as undo264 return UNDO264_UNSUPPORTED error in SPS parsing on POC type 1
          */
     } else if (pic->sh->sps->poc_type == 2) {
         /* commonly used (specific use cases)
@@ -255,7 +254,7 @@ static void output_pic(int idx, DPB *dpb) {
         dump_picture(pic, dpb->ctx);
         pic->output_idx = dpb->pictures_dumped;
 
-        if (dpb->ctx->cli_options->dump_info && pic->view_idx == 0) {
+        if (dpb->ctx->settings.dump_info && pic->view_idx == 0) {
             write_frame_header_json(pic, pic->json_payload);
             write_frame_json(dpb->ctx, pic->json_payload);
         }
@@ -806,12 +805,12 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
                 uint32_t lt_pic_num = read_ue(br);
                 ref_pic_list_modif_lt(slice, is_l0, &refIdxLX, lt_pic_num, maxLtIdx, ctx);
             } else if (modif_idc == 4 || modif_idc == 5) {
-                DEC_CHECK(ctx, mvc, UNDO_ERR_BITSTREAM,
+                DEC_CHECK(ctx, mvc, UNDO264_ERR_BITSTREAM,
                     "modification_of_pic_nums_idc %u is only valid in a coded slice extension", modif_idc);
                 uint32_t abs_diff = read_ue(br) + 1; // abs_diff_view_idx_minus1 + 1
                 ref_pic_list_modif_view(slice, is_l0, &refIdxLX, modif_idc, abs_diff, ctx);
             } else if (modif_idc != 3) {
-                DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid modification_of_pic_nums_idc: %u", modif_idc);
+                DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid modification_of_pic_nums_idc: %u", modif_idc);
             }
         } while (modif_idc != 3);
     }
@@ -857,7 +856,7 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
 
 
             Picture *nonExistingPic        = pic_pool_get(dpb->ctx->pool);
-            DEC_CHECK(dpb->ctx, nonExistingPic != NULL, UNDO_ERR_LIMIT,
+            DEC_CHECK(dpb->ctx, nonExistingPic != NULL, UNDO264_ERR_LIMIT,
                 "no free picture in the pool to fill a gap in frame_num");
             /* a non-existing picture belongs to the view whose gap it fills: without it, the short-term
              * pictures of a non-base view would be taken for inter-view references (see picNum()) */
@@ -962,7 +961,7 @@ static int get_dpb_size_in_pictures(SPS *sps, Undo264Context *ctx) {
             case 51: size = 184320; break;
             case 52: size = 184320; break;
             default: {
-                DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid level_idc: %d", sps->level_idc);
+                DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid level_idc: %d", sps->level_idc);
             }
         }
     }

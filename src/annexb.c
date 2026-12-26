@@ -87,86 +87,13 @@ int count_nals(const uint8_t *buf, size_t size) {
 }
 
 
-/* split the raw stream into NAL units with emulation prevention bytes removal */
-void fill_nal_units(const uint8_t *buf, size_t size, NalUnit *p_nalUnits, int maxNals, Undo264Context *ctx) {
-    size_t i = 0;
-    int nal_count = 0;
-
-
-    while (i + 3 < size) {
-
-        /* find start code */
-        if ((buf[i] == 0 && buf[i+1] == 0 && buf[i+2] == 1) ||
-            (buf[i] == 0 && buf[i+1] == 0 && buf[i+2] == 0 && buf[i+3] == 1)) {
-
-            size_t start;
-
-            if (buf[i+2] == 1) { // 00 00 01
-                start = i+3;
-                i += 3;
-            } else { // 00 00 00 01
-                start = i+4;
-                i += 4;
-            }
-
-            /* find next start code and calculate current NAL size */
-            size_t next = i;
-            while (next < size &&
-                    !((buf[next] == 0 && buf[next+1] == 0 && buf[next+2] == 1) ||
-                      (buf[next] == 0 && buf[next+1] == 0 && buf[next+2] == 0 && buf[next+3] == 1)))
-            {
-                next++;
-            }
-
-
-            if (nal_count < maxNals) {
-                uint8_t header = buf[start];
-
-
-                /* new NAL unit */
-                NalUnit unit = {0};
-
-                size_t rbsp_size = 0; // size after emulation prevention removal
-                unit.data = nal_to_rbsp(
-                    buf + start + 1, // remove header byte from payload
-                    next - start - 1,
-                    &rbsp_size,
-                    ctx
-                    );
-
-
-                unit.size = rbsp_size;
-                unit.ref_idc = (header >> 5) & 0x03;
-                unit.type = header & 0x1F;
-
-                p_nalUnits[nal_count] = unit;
-            }
-
-            nal_count++;
-            i = next;
-        }
-        else {
-            i++;
-        }
-    }
-}
-
-void find_next_nal_unit(BitReader *br, Undo264Context *ctx) {
+/*
+ * Finds the end of the NAL unit starting at the position the BitReader is at,
+ * supposedly the start of the NAL header byte.
+ * Then, converts it to RBSP NAL data and fills the NAL header information.
+ */
+void process_curr_nal_payload(BitReader *br, Undo264Context *ctx) {
     NalUnit *nal = ctx->next_nal_unit;
-
-    while (bitreader_peek_bits(br, 24) != 1 &&
-           bitreader_peek_bits(br, 32) != 1) {
-        bitreader_skip_bits(br, 8);
-        if (bitreader_bits_remaining(br) < 8) {
-            return;
-        }
-    }
-
-    if (bitreader_peek_bits(br, 24) == 1) {
-        bitreader_skip_bits(br, 24);
-    } else {
-        bitreader_skip_bits(br, 32);
-    }
 
     size_t size = 0;
     while ((br->byte_pos + (br->cache_pos >> 3)) <  br->size && // reach end of buffer
@@ -175,6 +102,11 @@ void find_next_nal_unit(BitReader *br, Undo264Context *ctx) {
         size++;
         bitreader_skip_bits(br, 8);
     }
+    if (br->byte_pos + (br->cache_pos >> 3) < br->size)
+        nal->next_start_code = br->data + size;
+    else
+        nal->next_start_code = NULL;
+
 
     bitreader_rewind(br, size * 8);
 
@@ -196,7 +128,12 @@ void find_next_nal_unit(BitReader *br, Undo264Context *ctx) {
 }
 
 uint8_t *nal_to_rbsp(const uint8_t *buf, size_t size, size_t *rbsp_size, Undo264Context *ctx) {
-    uint8_t *rbsp = calloc_check(size, sizeof(uint8_t), ctx); // worst case : same size
+    if (size > ctx->nal_payload_size) {
+        free(ctx->nal_payload);
+        ctx->nal_payload = calloc_check(size, sizeof(uint8_t), ctx);
+        ctx->nal_payload_size = size;
+    }
+    uint8_t *rbsp = ctx->nal_payload;
     size_t j = 0;
 
     for (size_t i = 0; i < size; i++) {

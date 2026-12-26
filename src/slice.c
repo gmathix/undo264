@@ -10,7 +10,6 @@
 #include "cabac.h"
 #include "util/predutil.h"
 #include "util/dump_info.h"
-#include "tests/profiler.h"
 
 #undef CAFUNC
 #undef CACALL
@@ -1149,7 +1148,7 @@ void CAFUNC(decode_slice,
                         decode_b_macroblock(mb, ctx->current_slice, ctx);
                     }
 
-                    if (ctx->cli_options->dump_info) {
+                    if (ctx->settings.dump_info) {
                         write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
                     }
 
@@ -1189,7 +1188,7 @@ void CAFUNC(decode_slice,
                 }
             }
 
-            if (ctx->cli_options->dump_info) {
+            if (ctx->settings.dump_info) {
                 write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
             }
 

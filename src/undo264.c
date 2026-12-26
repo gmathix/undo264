@@ -2,12 +2,14 @@
 // Created by gmathix on 3/20/26.
 //
 
+/* Implementation of the public API functions in undo264.h
+ * Public functions are marked PUBLIC, internal/private functions only used in this file are marked INTERNAL */
+
 
 
 #include "util/dump_info.h"
 
 #include "undo264_internal.h"
-#include "../include/undo264.h"
 
 #include "annexb.h"
 #include "dequant.h"
@@ -17,7 +19,6 @@
 #include "mb.h"
 #include "ps.h"
 #include "dsp_init.h"
-#include "tests/profiler.h"
 #include "util/bitreader.h"
 
 
@@ -51,6 +52,8 @@
 #include "slice.c"
 #undef CABAC
 
+#define PRIVATE
+#define PUBLIC
 
 
 const int debugging             = 0;
@@ -67,90 +70,98 @@ const int nb_frames_before_stop = -1;
 
 void *calloc_check(size_t nb, size_t size, Undo264Context *ctx) {
     void *p = calloc(nb, size);
-    DEC_CHECK(ctx, p, UNDO_ERR_INTERNAL, "calloc failed");
+    DEC_CHECK(ctx, p, UNDO264_ERR_NOMEM, "calloc failed");
     return p;
 }
 
-
-
-
-Undo264Context *undo264_context_make(void) {
-    Undo264Context *ctx = calloc(1, sizeof(Undo264Context));
-    if (!ctx) {
-        perror("calloc");
-        return NULL;
+PUBLIC const char *undo264_status_string(int status) {
+    switch (status) {
+        case UNDO264_OK:              return "UNDO264_OK";
+        case UNDO264_ERR_BITSTREAM:   return "UNDO264_ERR_BITSTREAM";
+        case UNDO264_ERR_UNSUPPORTED: return "UNDO264_ERR_UNSUPPORTED";
+        case UNDO264_ERR_LIMIT:       return "UNDO264_ERR_LIMIT";
+        case UNDO264_ERR_INTERNAL:    return "UNDO264_ERR_INTERNAL";
+        case UNDO264_ERR_NOMEM:       return "UNDO264_ERR_NOMEM";
+        case UNDO264_ERR_INVALID:     return "UNDO264_ERR_INVALID";
+        case UNDO264_AGAIN:           return "UNDO264_AGAIN";
+        case UNDO264_END:             return "UNDO264_END";
+        default:                      return "UNKNOWN";
     }
+}
 
-    ctx->out_path = "output.yuv";
-    ctx->info_out_path = "h264_info.json";
+PUBLIC void undo264_default_settings(Undo264Settings *settings) {
+    if (!settings) return;
+    settings->all_views = false;
+    settings->deblock   = true;
+    settings->dump_info = false;
+    settings->simd      = UNDO264_SIMD_ALL;
+}
 
-    ctx->cli_options = calloc_check(1, sizeof(CLIOptions), ctx);
+PUBLIC Undo264Decoder *undo264_alloc(const Undo264Settings *settings) {
+    Undo264Context *ctx = calloc(1, sizeof(Undo264Context));
+    if (!ctx) return NULL;
 
-    ctx->cli_options->dump_monochrome = false;
-    ctx->cli_options->dump_info       = false;
-
-    ctx->cli_options->deblock         = true;
-    ctx->cli_options->dump_frames     = true;
-    ctx->cli_options->use_simd        = true;
-    ctx->cli_options->use_sse         = true;
-    ctx->cli_options->use_avx2        = true;
-
+    if (settings) {
+        memcpy(&ctx->settings, settings, sizeof(Undo264Settings));
+    } else {
+        undo264_default_settings(&ctx->settings);
+    }
     ctx->err = (DecError) {0};
 
 
 
-    return ctx;
-}
+    ctx->cabac         = make_cabac_ctx();
+    ctx->cavlc         = make_cavlc_ctx();
+    ctx->current_slice = slice_alloc(ctx);
+    ctx->dpb           = make_dpb(ctx);
+    ctx->mvc           = mvc_alloc(ctx);
 
-void decoder_init(Undo264Context *ctx) {
-    /* structs initialization */
+    ctx->br            = calloc(1, sizeof(BitReader));
+    ctx->nal_br        = calloc(1, sizeof(BitReader));
+    ctx->dsp           = calloc(1, sizeof(DSPContext));
+    ctx->output_queue  = calloc(1, sizeof(FrameOutputQueue));
+    ctx->ps            = calloc(1, sizeof(ParamSets));
+    ctx->pool          = calloc(1, sizeof(PicturePool));
+    ctx->scratchMb     = calloc(1, sizeof(Macroblock));
+    ctx->currMb        = calloc(1, sizeof(Macroblock));
+    ctx->next_nal_unit = calloc(1, sizeof(NalUnit));
 
-    CabacContext *cactx = make_cabac_ctx();
-    ctx->cabac = cactx;
+    ctx->nal_payload   = calloc(DEFAULT_NAL_BUFFER_SIZE, sizeof(uint8_t));
+    ctx->levelScale4x4 = calloc(6, sizeof( int16_t[52][4][4] ));
+    ctx->levelScale8x8 = calloc(2, sizeof( int16_t[52][8][8] ));
 
-    CavlcContext *cavlc = make_cavlc_ctx();
-    ctx->cavlc = cavlc;
-    cavlc_init(ctx, cavlc);
+    if (!ctx->cabac || !ctx->cavlc || !ctx->dsp || !ctx->br || !ctx->ps || !ctx->current_slice ||
+        !ctx->dpb || !ctx->mvc || !ctx->pool || !ctx->scratchMb || !ctx->currMb || !ctx->output_queue ||
+        !ctx->next_nal_unit || !ctx->nal_payload || !ctx->nal_br || !ctx->levelScale4x4 || !ctx->levelScale8x8) {
 
-    DSPContext *dsp_context = calloc_check(1, sizeof(DSPContext), ctx);
-    ctx->dsp = dsp_context;
+        if (ctx->cabac)         free(ctx->cabac);
+        if (ctx->cavlc)         free(ctx->cavlc);
+        if (ctx->dsp)           free(ctx->dsp);
+        if (ctx->br)            free(ctx->br);
+        if (ctx->ps)            free(ctx->ps);
+        if (ctx->current_slice) free(ctx->current_slice);
+        if (ctx->dpb)           free(ctx->dpb);
+        if (ctx->mvc)           free(ctx->mvc);
+        if (ctx->pool)          free(ctx->pool);
+        if (ctx->output_queue)  free(ctx->output_queue);
+        if (ctx->scratchMb)     free(ctx->scratchMb);
+        if (ctx->currMb)        free(ctx->currMb);
+        if (ctx->next_nal_unit) free(ctx->next_nal_unit);
+        if (ctx->nal_payload)   free(ctx->nal_payload);
+        if (ctx->nal_br)        free(ctx->nal_br);
+        if (ctx->levelScale4x4) free(ctx->levelScale4x4);
+        if (ctx->levelScale8x8) free(ctx->levelScale8x8);
+        free(ctx);
+        return NULL;
+    }
+
+
+    cavlc_init(ctx, ctx->cavlc);
     dsp_init(ctx);
 
-    BitReader *br = calloc_check(1, sizeof(BitReader), ctx);
-    br->err       = &ctx->err;
-    br->err_jmp   = &ctx->err_jmp;
-    br->jmp_armed = true;
-    ctx->br       = br;
-    ctx->global_bit_offset = 0;
-
-    ParamSets *ps = calloc_check(1, sizeof(ParamSets), ctx);
-    ctx->ps = ps;
-
-    ctx->current_slice = slice_alloc(ctx);
-
-    ctx->dpb = make_dpb(ctx);
-    ctx->mvc = mvc_alloc(ctx);
-
-    ctx->prf = calloc_check(1, sizeof(Profiler), ctx);
-    profiler_init(ctx->prf);
-
-    ctx->pool = calloc_check(1, sizeof(PicturePool), ctx);
     ctx->pic_pool_initialized = false;
-
-    ctx->scratchMb = calloc_check(1, sizeof(Macroblock), ctx);
-    ctx->currMb = calloc_check(1, sizeof(Macroblock), ctx);
-    ctx->prevQPY = 0;
-
-    ctx->next_nal_unit = calloc_check(1, sizeof(NalUnit), ctx);
-
-    ctx->nal_br = calloc_check(1, sizeof(BitReader), ctx);
-
-
-
-    ctx->levelScale4x4 = calloc_check(6, sizeof( int16_t[52][4][4] ), ctx);
-    ctx->levelScale8x8 = calloc_check(2, sizeof( int16_t[52][8][8] ), ctx);
-
-
+    ctx->prevQPY              = 0;
+    ctx->nal_payload_size     = DEFAULT_NAL_BUFFER_SIZE;
 
 
     ctx->mc_scratch_buffers[(16 * 16) / 4 - 1] = ctx->buf_16x16;
@@ -174,34 +185,43 @@ void decoder_init(Undo264Context *ctx) {
     ctx->qpel_pass_buffers[ 4 / 4 - 1] = ctx->qpel_pass_buf_4;
 
 
-
-
-
     ctx->initialized = true;
+
+
+    return (Undo264Decoder*)ctx;
+}
+
+
+PUBLIC const uint8_t *undo264_find_start_code(const uint8_t* buf, const uint8_t *end) {
+    if (!buf || !end) return NULL;
+
+    while (buf <= end-3) {
+        if (buf[0] == 0 && buf[1] == 0 && buf[2] == 1) return buf+3;
+        buf++;
+    }
+    return end;
 }
 
 
 
-
-// yes this now does not to belong to nal.c anymore because a NALcoholic deleted that file
-int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
+PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 
     bitreader_init(ctx->br, nal_payload(nal_unit), nal_payload_size(nal_unit));
 
     /* MVC NAL units. Without all_views only the base view is decoded, which is what a decoder that does not know
      * about them has to do: they are ignored (they must NOT go through the slice path as base view slices) */
     if (nal_unit->type == NAL_PREFIX) {
-        if (ctx->cli_options->all_views) mvc_on_prefix_nal(ctx, nal_unit);
+        if (ctx->settings.all_views) mvc_on_prefix_nal(ctx, nal_unit);
         return 0;
     }
     if (nal_unit->type == NAL_CODED_SLICE_EXTENSION) {
-        if (!ctx->cli_options->all_views || !mvc_select_ext_slice(ctx, nal_unit)) return 0;
+        if (!ctx->settings.all_views || !mvc_select_ext_slice(ctx, nal_unit)) return 0;
     }
 
     switch (nal_unit->type) {
         case NAL_SEI: return 0;
         case NAL_SPS:
-            decode_sps(ctx); ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
+            decode_sps(ctx);
             int num_mbs = ctx->ps->sps->pic_height_in_map_units * ctx->ps->sps->pic_width_in_mbs;
             if (!ctx->pic_pool_initialized || num_mbs != ctx->num_mbs) {
                 mvc_reset_views(ctx); // also makes the base view current
@@ -217,16 +237,15 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
                 ctx->pic_pool_initialized = true;
             }
 
-            if (ctx->cli_options->dump_info) {
+            if (ctx->settings.dump_info) {
                 write_sps_json(ctx->ps->sps, ctx);
             }
 
             return 0;
         case NAL_PPS: {
             decode_pps(ctx);
-            ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
 
-            if (ctx->cli_options->dump_info) {
+            if (ctx->settings.dump_info) {
                 write_pps_json(ctx->ps->pps, ctx);
             }
 
@@ -234,24 +253,26 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
         }
 
 
-        case NAL_CODED_SLICE_OF_NON_IDR_PICTURE:
-        case NAL_CODED_SLICE_OF_IDR_PICTURE:
         case NAL_CODED_SLICE_DATA_PARTITION_A:
         case NAL_CODED_SLICE_DATA_PARTITION_B:
-        case NAL_CODED_SLICE_DATA_PARTITION_C:
+        case NAL_CODED_SLICE_DATA_PARTITION_C: {
+            DEC_FAIL(ctx, UNDO264_ERR_UNSUPPORTED, "data partitioning unsupported");
+            return -1;
+        }
+
+        case NAL_CODED_SLICE_OF_NON_IDR_PICTURE:
+        case NAL_CODED_SLICE_OF_IDR_PICTURE:
         case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE:
         case NAL_CODED_SLICE_EXTENSION: {
-
-            profiler_start_frame(ctx->prf);
-
 
 
             read_curr_slice_header(nal_unit, ctx);
             SliceHeader *sh = ctx->curr_pic->sh;
+            sh->nal_type = nal_unit->type;
 
             /* the info dump, and the viewer that reads it, only know about the base view: the dump is the same
              * whether the other views are decoded or not (see dec_idx). TODO MVC: the views in the info dump */
-            if (ctx->cli_options->dump_info && ctx->dpb->view_idx == 0) {
+            if (ctx->settings.dump_info && ctx->dpb->view_idx == 0) {
                 write_dpb_status_json(ctx->dpb, ctx->curr_pic->json_payload);
                 write_slice_header_json(sh, ctx->curr_pic->json_payload);
             }
@@ -264,39 +285,26 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             }
 
             Slice *slice = ctx->current_slice;
-            if (ctx->cli_options->deblock && sh->disable_deblocking_filter_idc != 1) {
+            if (ctx->settings.deblock && sh->disable_deblocking_filter_idc != 1) {
                 deblock_slice(ctx->curr_pic, sh, ctx);
             }
 
-
-            #ifdef VERBOSE_LOG
-                printf("done slice %lu %s(frame_num %d, pic %lu)\n\n",
-                    ctx->prf->total_frames, slice->p_pic->sh->idr_pic_flag ? "(IDR) " : "", sh->frame_num, ctx->prf->total_frames);
-            #endif
-            if (ctx->prf->total_frames % 100 == 0 && ctx->prf->total_frames > 0) {
-                printf("Progress: finished picture #%lu\n", ctx->prf->total_frames);
-            }
 
             if (slice->num_mbs + (int)sh->first_mb == slice->p_pic->num_mbs ||
                 slice->num_mbs + (int)sh->first_mb == slice->p_pic->num_mbs+1) { // end of picture
 
                 store_picture(ctx->dpb, ctx->curr_pic);
                 mvc_end_picture(ctx, ctx->curr_pic);
-                profiler_end_frame(ctx->prf);
             }
 
 
 
-
-
-            ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
             return 0;
         }
 
         case NAL_SUBSET_SPS:
             /* parsed and kept for the non-base views. It does not change the active SPS, and does not (re)initialize the DPB or the picture pool */
             decode_subset_sps(ctx);
-            ctx->global_bit_offset += bitreader_bits_consumed(ctx->br);
             return 0;
 
         case NAL_UNSPECIFIED:
@@ -319,130 +327,196 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
     }
 }
 
+PUBLIC int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uint8_t *end, const uint8_t **next_nal) {
+    if (!dec || !buf || !end) return UNDO264_ERR_INVALID;
+    if (buf >= end) return UNDO264_END;
 
-int decoder_run(Undo264Context *ctx) {
-    if (!ctx->initialized) return UNDO_ERR_INTERNAL;
+    Undo264Context *ctx = (Undo264Context*)dec;
+    if (ctx->err.code != UNDO264_OK) return ctx->err.code;
 
-    ctx->err.code = UNDO_OK;
+
+    if (ctx->output_queue->fullness == OUTPUT_QUEUE_SIZE) {
+        *next_nal = buf;
+        return UNDO264_AGAIN;
+    }
+
+    bitreader_init(ctx->br, buf, end-buf);
+
+    memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
+    ctx->next_nal_unit->data = NULL;
+
+
+    ctx->err.code = UNDO264_OK;
     ctx->err.msg[0] = '\0';
 
     if (setjmp(ctx->err_jmp) == 0) {
-        ctx->jmp_armed = 1;
+        ctx->br->err       = &ctx->err;
+        ctx->br->err_jmp   = &ctx->err_jmp;
+        ctx->br->jmp_armed = true;
 
-        /* decode stream */
-        bitreader_init(ctx->nal_br, ctx->data, ctx->data_size);
+        bitreader_init(ctx->nal_br, buf, end-buf);
 
-        if (ctx->cli_options->dump_info) {
-            write_info_header_json(ctx);
+        process_curr_nal_payload(ctx->nal_br, ctx);
+        const uint8_t *next_start_code = ctx->next_nal_unit->next_start_code;
+        *next_nal = next_start_code
+            ? next_start_code + 3 + (next_start_code[2] == 0)
+            : end;
+
+        if (ctx->next_nal_unit->data) {
+            dispatch_nal_unit(ctx->next_nal_unit, ctx);
+
+            ctx->jmp_armed = 0;
+            return UNDO264_OK;
         }
-
-        https://www.youtube.com/watch?v=RrESvSRNpeo
-        {
-            memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
-
-            find_next_nal_unit(ctx->nal_br, ctx);
-            if (ctx->next_nal_unit->data) {
-                dispatch_nal_unit(ctx->next_nal_unit, ctx);
-
-                free((uint8_t*)ctx->next_nal_unit->data);
-                ctx->next_nal_unit->data = NULL;
-
-                if (bitreader_bits_remaining(ctx->nal_br) > 8 && ctx->prf->total_frames <= (size_t)nb_frames_before_stop) {
-                    goto https;
-                }
-            }
-        }
-
-        mvc_flush_all(ctx);
-        fflush(ctx->out_file);
-
 
         ctx->jmp_armed = 0;
-        return UNDO_OK;
+        return UNDO264_END;
     }
 
     // error path: we arrive here after longjmp
     ctx->jmp_armed = 0;
     ctx->failed = 1;
-    mvc_flush_all(ctx);
 
     return ctx->err.code;
 }
 
-const char *decoder_error_msg(const Undo264Context *ctx) {
-    return ctx->err.msg;
+
+// int decoder_run(Undo264Context *ctx) {
+//     if (!ctx->initialized) return UNDO264_ERR_INTERNAL;
+//
+//     ctx->err.code = UNDO264_OK;
+//     ctx->err.msg[0] = '\0';
+//
+//     if (setjmp(ctx->err_jmp) == 0) {
+//         ctx->jmp_armed = 1;
+//
+//         /* decode stream */
+//         bitreader_init(ctx->nal_br, ctx->data, ctx->data_size);
+//
+//         if (ctx->settings.dump_info) {
+//             write_info_header_json(ctx);
+//         }
+//
+//         https://www.youtube.com/watch?v=RrESvSRNpeo
+//         {
+//             memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
+//
+//             process_curr_nal_payload(ctx->nal_br, ctx);
+//             if (ctx->next_nal_unit->data) {
+//                 dispatch_nal_unit(ctx->next_nal_unit, ctx);
+//
+//                 ctx->next_nal_unit->data = NULL;
+//
+//                 if (bitreader_bits_remaining(ctx->nal_br) > 8 && ctx->prf->total_frames <= (size_t)nb_frames_before_stop) {
+//                     goto https;
+//                 }
+//             }
+//         }
+//
+//         mvc_flush_all(ctx);
+//         fflush(ctx->out_file);
+//
+//
+//         ctx->jmp_armed = 0;
+//         return UNDO264_OK;
+//     }
+//
+//     // error path: we arrive here after longjmp
+//     ctx->jmp_armed = 0;
+//     ctx->failed = 1;
+//     mvc_flush_all(ctx);
+//
+//     return ctx->err.code;
+// }
+
+PUBLIC const char *undo264_error_message(const Undo264Decoder *dec) {
+    if (!dec) return "UNKNOWN";
+    return ((Undo264Context*)dec)->err.msg;
 }
 
-void decoder_free_metadata(Undo264Context *ctx) {
-    free(ctx->mb_metadata);
-    free(ctx->total_coeffs);
+PUBLIC void undo264_set_dump_info(Undo264Decoder *dec, bool enable) {
+    if (!dec) return;
+    Undo264Context *ctx = (Undo264Context*)dec;
+    ctx->settings.dump_info = enable;
 }
 
-/* caller's job to make sure metadata gets free beforehand */
-void decoder_alloc_metadata(Undo264Context *ctx) {
+PUBLIC int undo264_get_next_frame_info(Undo264Decoder *dec, Undo264FrameInfo *info_out) {
+    if (!dec || !info_out) return UNDO264_ERR_INVALID;
 
-    ctx->num_mbs = (int32_t)ctx->ps->sps->pic_width_in_mbs * (int32_t)ctx->ps->sps->pic_height_in_map_units;
+    Undo264Context *ctx = (Undo264Context*)dec;
+    FrameOutputQueue *queue = ctx->output_queue;
+
+    const Undo264FrameInfo *info = output_queue_peek_info(queue);
+    if (!info) return UNDO264_AGAIN;
+
+    memcpy(info_out, info, sizeof(Undo264FrameInfo));
+    return UNDO264_OK;
+}
+
+PUBLIC int undo264_get_frame(Undo264Decoder *dec, Undo264Picture *out) {
+    if (!dec || !out) return UNDO264_ERR_INVALID;
+
+    Undo264Context *ctx = (Undo264Context*)dec;
+    FrameOutputQueue *queue = ctx->output_queue;
+
+    const Undo264Picture *frame = output_queue_get_picture(queue, ctx);
+    if (!frame) return UNDO264_AGAIN;
+
+    memcpy(out, frame, sizeof(Undo264Picture));
+    return UNDO264_OK;
+}
+
+
+PRIVATE void decoder_alloc_metadata(Undo264Context *ctx) {
+
+    ctx->num_mbs   = (int)ctx->ps->sps->pic_width_in_mbs * (int)ctx->ps->sps->pic_height_in_map_units;
+    ctx->mb_height = (int)ctx->ps->sps->pic_height_in_map_units;
+    ctx->mb_width  = (int)ctx->ps->sps->pic_width_in_mbs;
 
     ctx->mb_metadata = calloc_check(ctx->num_mbs, sizeof( MacroblockMetadata), ctx);
     ctx->total_coeffs = calloc_check(ctx->num_mbs, sizeof( uint8_t [24]), ctx);
 
-
     ctx->mb_metadata_initialized = true;
 }
 
-void decoder_free(Undo264Context *ctx) {
+PRIVATE void decoder_free_metadata(Undo264Context *ctx) {
+    free(ctx->mb_metadata);
+    free(ctx->total_coeffs);
+}
+
+PUBLIC void undo264_free(Undo264Decoder **dec) {
+    if (*dec == NULL) return;
+
+    Undo264Context *ctx = (Undo264Context*)*dec;
+
     /* the DPBs go first, they give the pictures they still hold back to the pool. mvc_free() frees the DPBs
      * of the non-base views and makes ctx->dpb the base view one again, whatever view was being decoded */
     mvc_free(ctx);
     dpb_free(ctx->dpb);
-
-    decoder_free_metadata(ctx);
     pic_pool_free(ctx->pool);
     free_cabac_ctx(ctx->cabac);
     free_cavlc_ctx(ctx->cavlc);
+    ps_uninit(ctx->ps);
 
-    #ifdef UNIX
-        if (ctx->data_is_mapped)
-            munmap((void*)ctx->data, ctx->data_size);
-    #endif
-
-    #ifdef WIN32
-        UnmapViewOfFile(ctx->lpBasePtr);
-        CloseHandle(ctx->hMap);
-        CloseHandle(ctx->hFile);
-    #endif
+    decoder_free_metadata(ctx);
 
     free(ctx->br);
-    free(ctx->prf);
+    free(ctx->nal_br);
     free(ctx->dsp);
-
-
-    ps_uninit(ctx->ps);
+    free(ctx->currMb);
+    free(ctx->scratchMb);
+    free(ctx->next_nal_unit);
     free(ctx->ps);
+    free(ctx->current_slice);
 
+    free(ctx->nal_payload);
     free(ctx->levelScale4x4);
     free(ctx->levelScale8x8);
 
-    free(ctx->current_slice);
-
-    free(ctx->currMb);
-    free(ctx->scratchMb);
-
-    if (ctx->next_nal_unit->data)
-        free((uint8_t*)ctx->next_nal_unit->data);
-    free(ctx->next_nal_unit);
-    free(ctx->nal_br);
-
-
-    if (ctx->cli_options->dump_frames && ctx->out_file)
-        fclose(ctx->out_file);
-    for (int i = 1; i < MAX_MVC_VIEWS; i++) {
-        if (ctx->view_out_files[i]) fclose(ctx->view_out_files[i]);
-    }
-
-    free(ctx->cli_options);
 
     free(ctx);
+
+    *dec = NULL;
 }
 
 

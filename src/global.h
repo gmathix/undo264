@@ -17,11 +17,6 @@
 #include <assert.h>
 
 
-#define ALL_LOG     0
-
-#define CAVLC_LOG   (ALL_LOG    |   0)
-#define NAL_LOG     (ALL_LOG    |   0)
-
 
 #define always_inline inline __attribute__((always_inline))
 #define flatten __attribute__((flatten))
@@ -138,17 +133,6 @@ enum MMCO_values {
 } ;
 
 
-typedef enum {
-    UNDO_OK              = 0,
-/*  SANITIZER_ERR        = 1, */
-    UNDO_ERR_BITSTREAM   = 2, // invalid per spec or truncated bitstream
-    UNDO_ERR_UNSUPPORTED = 3, // valid but out of scope, see below
-    UNDO_ERR_LIMIT       = 4, // exceeds limits defined by level_idc
-    UNDO_ERR_NOMEM       = 5,
-    UNDO_ERR_INTERNAL    = 6,
-    UNDO_ERR_OTHER       = 7,
-} undo_status ;
-
 // this also directly maps to ctxBlockCat
 typedef enum {
     LUMA_INTRA_16x16_DC_LEVEL,
@@ -201,6 +185,7 @@ typedef struct NalUnit {
     const uint8_t *data;   // start of the RBSP buffer
                            // it begins with the MVC header extension if there is one
                            // use payload() / payload_size() below to skip it
+    const uint8_t *next_start_code; // pointer to first byte of next start code
 
     size_t        size;    // byte count AFTER emulation prevention removal
     uint8_t       ref_idc; // nal_ref_idc (bits 5-6 of first byte)

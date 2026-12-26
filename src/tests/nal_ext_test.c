@@ -46,7 +46,7 @@ static const uint8_t stream[] = {
 
 static void next(Undo264Context *ctx, NalUnit **out) {
     memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
-    find_next_nal_unit(ctx->nal_br, ctx);
+    process_curr_nal_payload(ctx->nal_br, ctx);
     *out = ctx->next_nal_unit;
 }
 
