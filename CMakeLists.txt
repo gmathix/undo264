@@ -116,6 +116,7 @@ set(UNDO264_SOURCES
         src/cabac.c
         src/util/dump_info.c
         src/dsp_init.c
+        src/log.c
         src/dsp_init.h
 )
 
@@ -235,7 +236,6 @@ target_include_directories(undo264_core PUBLIC src)
 target_link_libraries(undo264_core PUBLIC
         ${UNDO264_LIBM} undo264_warnings undo264_sanitizers undo264_link)
 target_compile_definitions(undo264_core PUBLIC
-        $<$<CONFIG:Debug>:VERBOSE_LOG=1>
         $<$<BOOL:${WIN32}>:WIN32>
         $<$<BOOL:${UNIX}>:UNIX>)
 
@@ -277,7 +277,6 @@ function(undo264_add_replay_target suffix sanitizer)
     target_link_libraries(${_core} PUBLIC
             ${UNDO264_LIBM} undo264_warnings undo264_link)
     target_compile_definitions(${_core} PUBLIC
-            $<$<CONFIG:Debug,DebugASAN>:VERBOSE_LOG=1>
             $<$<BOOL:${WIN32}>:WIN32>
             $<$<BOOL:${UNIX}>:UNIX>)
     target_compile_options(${_core} PUBLIC ${_compile_flags} -UNDEBUG)

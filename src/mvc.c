@@ -5,6 +5,7 @@
 #include "mvc.h"
 
 #include "error.h"
+#include "log.h"
 #include "ps.h"
 #include "util/expgolomb.h"
 
@@ -35,6 +36,7 @@ void mvc_switch_view(Undo264Context *ctx, int view_idx) {
     if (view_idx == mvc->cur_view_idx && ctx->dpb == mvc->dpbs[view_idx]) return;
 
     mvc->max_lt_idx[mvc->cur_view_idx] = ctx->maxLongTermFrameIdx;
+    LOG_DEBUG(ctx, "view %d -> view %d", mvc->cur_view_idx, view_idx);
     mvc->cur_view_idx = view_idx;
     ctx->dpb = mvc->dpbs[view_idx];
     ctx->maxLongTermFrameIdx = mvc->max_lt_idx[view_idx];
@@ -114,7 +116,10 @@ bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
     ParamSets *ps = ctx->ps;
     BitReader *br = ctx->br;
 
-    if (!nal->mvc.valid || !mvc->au_started || !ctx->pic_pool_initialized) return false;
+    if (!nal->mvc.valid || !mvc->au_started || !ctx->pic_pool_initialized) {
+        LOG_DEBUG(ctx, "coded slice extension ignored: %s", nal->mvc.valid ? "no base view component before it" : "not a MVC one");
+        return false;
+    }
 
     /* first_mb_in_slice, slice_type, pic_parameter_set_id: the PPS gives the subset SPS, which gives the view */
     read_ue(br);
@@ -122,16 +127,25 @@ bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
     unsigned pps_id = read_ue(br);
     bitreader_init(br, nal_payload(nal), nal_payload_size(nal));
 
-    if (pps_id >= MAX_PPS_COUNT || !ps->pps_list[pps_id]) return false;
+    if (pps_id >= MAX_PPS_COUNT || !ps->pps_list[pps_id]) {
+        LOG_WARN(ctx, "coded slice extension ignored: no PPS %u", pps_id);
+        return false;
+    }
     unsigned sps_id = ps->pps_list[pps_id]->sps_id;
-    if (sps_id >= MAX_SPS_COUNT || !ps->subset_sps_list[sps_id]) return false;
+    if (sps_id >= MAX_SPS_COUNT || !ps->subset_sps_list[sps_id]) {
+        LOG_WARN(ctx, "coded slice extension ignored: no supported subset SPS %u", sps_id);
+        return false;
+    }
     SubsetSPS *ssps = ps->subset_sps_list[sps_id];
 
     int view_idx = -1;
     for (unsigned i = 1; i < ssps->mvc.num_views; i++) {
         if (ssps->mvc.view_id[i] == nal->mvc.view_id) { view_idx = (int)i; break; }
     }
-    if (view_idx < 0) return false;
+    if (view_idx < 0) {
+        LOG_WARN(ctx, "coded slice extension ignored: view_id %u is not in subset SPS %u", nal->mvc.view_id, sps_id);
+        return false;
+    }
 
     if (!mvc->dpbs[view_idx]) {
         check_view_sps(ctx, &ssps->sps);
@@ -140,6 +154,7 @@ bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
         dpb->view_idx = view_idx;
         dpb->pic_id_base = view_idx * 32; // local ids go up to slots_size+1 <= 18
         dpb_init(dpb, &ssps->sps);
+        LOG_INFO(ctx, "view %d (view_id %u): first slice, DPB of %d frames", view_idx, nal->mvc.view_id, dpb->slots_size - 1);
         pic_pool_grow(ctx->pool, dpb->slots_size + 1, &ssps->sps, ctx);
         mvc->dpbs[view_idx] = dpb;
     }
@@ -230,5 +245,13 @@ void mvc_build_inter_view_refs(Undo264Context *ctx, const NalUnit *nal, const Su
             }
         }
         dpb->num_iv_refs[list] = num_refs;
+
+        if (num_refs && LOG_ENABLED(ctx, UNDO264_LOG_DEBUG)) {
+            LogLine line = {0};
+            for (int j = 0; j < num_refs; j++) {
+                log_line_add(&line, " %u%s", ref_view_ids[j], dpb->iv_refs[list][j] ? "" : " (missing)");
+            }
+            LOG_DEBUG(ctx, "  %s inter-view references L%d, by view_id:%s", anchor ? "anchor" : "non-anchor", list, line.text);
+        }
     }
 }

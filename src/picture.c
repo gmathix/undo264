@@ -4,6 +4,7 @@
 #include "picture.h"
 
 #include "error.h"
+#include "log.h"
 #include "mvc.h"
 #include "slice.h"
 #include "util/dump_info.h"
@@ -174,6 +175,7 @@ void pic_pool_grow(PicturePool *pool, int count, SPS *sps, Undo264Context *ctx) 
         pool->size++;
         pool->nb_available++;
     }
+    LOG_DEBUG(ctx, "picture pool: %d picture%s added, %d in total", count, count > 1 ? "s" : "", pool->size);
 }
 
 /* empties the pool. The pictures that the output queue still has are freed when it releases them */

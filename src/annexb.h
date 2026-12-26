@@ -17,4 +17,6 @@ void    process_curr_nal_payload(BitReader *br, struct Undo264Context *ctx);
 
 void nal_parse_header_extension(NalUnit *nal);
 
+const char *nal_type_to_string(int type);
+
 #endif //H264_ANNEXB_H

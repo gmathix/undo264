@@ -11,6 +11,7 @@
 
 #include "dequant.h"
 #include "error.h"
+#include "log.h"
 #include "util/expgolomb.h"
 
 
@@ -85,9 +86,8 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     if (subset) {
         /* The base view of an MVC stream decodes without them: ignore what is out of scope instead of failing */
         if (!profile_is_supported_mvc(profile_idc)) {
-            #ifdef VERBOSE_LOG
-                printf("IGNORING SUBSET SPS of profile %d\n", profile_idc);
-            #endif
+            LOG_INFO(ctx, "subset SPS %u: ignored, profile_idc %d (%s) is not supported", sps->sps_id, profile_idc,
+                profile_to_string(profile_idc));
             return SPS_IGNORED;
         }
         free(ps->subset_sps_list[sps->sps_id]);
@@ -243,16 +243,28 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     sps->pic_width_samples_l        = sps->pic_width_in_mbs * 16 ;
     sps->pic_height_samples_l       = sps->pic_height_in_map_units * 16;
 
+    LOG_INFO(ctx, "%sSPS %u: %s profile, level %d.%d, %ux%u%s, %u reference frames", subset ? "subset " : "", sps->sps_id,
+        profile_to_string(sps->profile_idc), sps->level_idc / 10, sps->level_idc % 10,
+        sps->pic_width_samples_l  - sps->crop_left_offset - sps->crop_right_offset,
+        sps->pic_height_samples_l - sps->crop_top_offset  - sps->crop_bottom_offset,
+        sps->chroma_format_idc == 0 ? " monochrome" : "", sps->max_num_ref_frames);
+    LOG_DEBUG(ctx, "  profile_idc %d, constraint_set flags %d%d%d%d%d%d, chroma_format_idc %u, bit depth %d/%u",
+        sps->profile_idc, sps->constraint_set0_flag, sps->constraint_set1_flag, sps->constraint_set2_flag,
+        sps->constraint_set3_flag, sps->constraint_set4_flag, sps->constraint_set5_flag,
+        sps->chroma_format_idc, sps->bit_depth_luma, sps->bit_depth_chroma);
+    LOG_DEBUG(ctx, "  %ux%u macroblocks, crop left %u right %u top %u bottom %u", sps->pic_width_in_mbs,
+        sps->pic_height_in_map_units, sps->crop_left_offset, sps->crop_right_offset, sps->crop_top_offset, sps->crop_bottom_offset);
+    LOG_DEBUG(ctx, "  log2_max_frame_num %u, gaps_in_frame_num_allowed %d, POC type %u, log2_max_poc_lsb %u",
+        sps->log2_max_frame_num, sps->gaps_in_frame_num_allowed_flag, sps->poc_type, sps->log2_max_poc_lsb);
+    LOG_DEBUG(ctx, "  direct_8x8_inference %d, scaling matrix %d, VUI %d, max_dec_frame_buffering %d",
+        sps->direct_8x8_inference_flag, sps->seq_scaling_matrix_present_flag, vui_params_present, sps->max_dec_frame_buffering);
+
     return SPS_PARSED;
 }
 
 
 /* 7.3.2.1.1 */
 int decode_sps(Undo264Context *ctx) {
-    #ifdef VERBOSE_LOG
-        printf("READING SPS\n\n");
-    #endif
-
     SPS *sps = calloc_check(1, sizeof(SPS), ctx);
 
     parse_sps_data(ctx, sps, false);
@@ -305,6 +317,21 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
         }
     }
 
+    if (LOG_ENABLED(ctx, UNDO264_LOG_DEBUG)) {
+        for (unsigned i = 0; i < mvc->num_views; i++) {
+            LogLine line = {0};
+            for (int list = 0; list < 2; list++) {
+                for (int anchor = 1; anchor >= 0; anchor--) {
+                    int             num_refs = anchor ? mvc->num_anchor_refs[i][list] : mvc->num_non_anchor_refs[i][list];
+                    const uint16_t *refs     = anchor ? mvc->anchor_ref[i][list]      : mvc->non_anchor_ref[i][list];
+                    if (num_refs) log_line_add(&line, ", %sanchor L%d refs:", anchor ? "" : "non-", list);
+                    for (int j = 0; j < num_refs; j++) log_line_add(&line, " %u", refs[j]);
+                }
+            }
+            LOG_DEBUG(ctx, "  view %u: view_id %u%s", i, mvc->view_id[i], line.text);
+        }
+    }
+
     /* level values and the operation points they apply to: not needed to decode, parsed to validate them
      * and stay aligned (the SPS ends right after) */
     unsigned num_level_values_signalled_minus1 = read_ue(br);
@@ -331,10 +358,6 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
 
 /* 7.3.2.1.3 / G.7.3.2.1.3: subset_seq_parameter_set_rbsp() */
 int decode_subset_sps(Undo264Context *ctx) {
-    #ifdef VERBOSE_LOG
-        printf("READING SUBSET SPS\n\n");
-    #endif
-
     BitReader *br = ctx->br;
 
     SubsetSPS *ssps = calloc_check(1, sizeof(SubsetSPS), ctx);
@@ -359,10 +382,6 @@ int decode_subset_sps(Undo264Context *ctx) {
 
 /* 7.3.2.2 */
 int decode_pps(Undo264Context *ctx) {
-    #ifdef VERBOSE_LOG
-        printf("READING PPS\n\n");
-    #endif
-
     BitReader *br = ctx->br;
     ParamSets *ps = ctx->ps;
 
@@ -440,6 +459,16 @@ int decode_pps(Undo264Context *ctx) {
     pps->num_ref_idx_l1_default_active = pps->num_ref_idx_l1_default_active_minus1 + 1;
     pps->pic_init_qp                   = pps->pic_init_qp_minus26 + 26;
     pps->pic_init_qs                   = pps->pic_init_qs_minus26 + 26;
+
+    LOG_INFO(ctx, "PPS %u: SPS %u, %s%s", pps->pps_id, pps->sps_id, pps->cabac_flag ? "CABAC" : "CAVLC",
+        pps->transform_8x8_mode_flag ? ", 8x8 transform" : "");
+    LOG_DEBUG(ctx, "  default reference counts %u/%u, weighted_pred %d, weighted_bipred_idc %d",
+        pps->num_ref_idx_l0_default_active, pps->num_ref_idx_l1_default_active, pps->weighted_pred_flag, pps->weighted_bipred_idc);
+    LOG_DEBUG(ctx, "  pic_init_qp %d, chroma QP offsets %d/%d, scaling matrix %d", pps->pic_init_qp,
+        pps->chroma_qp_index_offset, pps->second_chroma_qp_index_offset, pps->pic_scaling_matrix_present_flag);
+    LOG_DEBUG(ctx, "  deblocking control %d, constrained_intra_pred %d, redundant_pic_cnt %d, bottom_field_pic_order %d",
+        pps->deblocking_filter_control_present_flag, pps->constrained_intra_pred_flag,
+        pps->redundant_pic_cnt_present_flag, pps->bottom_field_pic_order_in_frame_present_flag);
 
     return 0;
 }

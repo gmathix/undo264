@@ -31,6 +31,7 @@
 #include "util/mbutil.h"
 
 #include "error.h"
+#include "log.h"
 
 #define CABAC 1
 #include "slice.c"
@@ -70,6 +71,9 @@ PUBLIC void undo264_default_settings(Undo264Settings *settings) {
     settings->deblock      = true;
     settings->dump_info    = false;
     settings->simd         = UNDO264_SIMD_ALL;
+    settings->verbosity    = UNDO264_LOG_QUIET;
+    settings->log_callback = NULL;
+    settings->log_opaque   = NULL;
 }
 
 /* false if out of memory: what was allocated stays in ctx */
@@ -170,6 +174,9 @@ PUBLIC Undo264Decoder *undo264_alloc(const Undo264Settings *settings) {
 
 
     ctx->initialized = true;
+    LOG_DEBUG(ctx, "decoder created: %s, deblocking %s, info dump %s, SIMD mask 0x%x",
+        ctx->settings.all_views ? "all views" : "base view only", ctx->settings.deblock ? "on" : "off",
+        ctx->settings.dump_info ? "on" : "off", ctx->settings.simd);
 
     return (Undo264Decoder*)ctx;
 }
@@ -190,6 +197,14 @@ PUBLIC const uint8_t *undo264_find_start_code(const uint8_t* buf, const uint8_t 
 PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 
     bitreader_init(ctx->br, nal_payload(nal_unit), nal_payload_size(nal_unit));
+
+    LOG_DEBUG(ctx, "NAL unit type %d (%s), nal_ref_idc %d, %zu bytes", nal_unit->type, nal_type_to_string(nal_unit->type),
+        nal_unit->ref_idc, nal_unit->size + 1);
+    if (nal_unit->mvc.valid) {
+        LOG_DEBUG(ctx, "  view_id %u, %s, anchor_pic %d, inter_view %d, temporal_id %u, priority_id %u", nal_unit->mvc.view_id,
+            nal_unit->mvc.non_idr_flag ? "non-IDR" : "IDR", nal_unit->mvc.anchor_pic_flag, nal_unit->mvc.inter_view_flag,
+            nal_unit->mvc.temporal_id, nal_unit->mvc.priority_id);
+    }
 
     /* MVC NAL units. Without all_views only the base view is decoded, which is what a decoder that does not know
      * about them has to do: they are ignored (they must NOT go through the slice path as base view slices) */
@@ -219,6 +234,8 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
                 dpb_init(ctx->dpb, ctx->ps->sps);
 
                 pic_pool_init(ctx->pool, ctx);
+                LOG_INFO(ctx, "new picture size: %dx%d macroblocks, DPB of %d frames", ctx->mb_width, ctx->mb_height,
+                    ctx->dpb->slots_size - 1);
             }
 
             return 0;
@@ -259,6 +276,7 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             }
 
             Slice *slice = ctx->current_slice;
+            LOG_DEBUG(ctx, "  %d macroblocks decoded", slice->num_mbs);
             if (ctx->settings.deblock && sh->disable_deblocking_filter_idc != 1) {
                 deblock_slice(ctx->curr_pic, sh, ctx);
             }
@@ -267,6 +285,8 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             if (slice->num_mbs + (int)sh->first_mb == slice->p_pic->num_mbs ||
                 slice->num_mbs + (int)sh->first_mb == slice->p_pic->num_mbs+1) { // end of picture
 
+                LOG_INFO(ctx, "picture done: view %d, decode_idx %zu, POC %d", ctx->curr_pic->view_idx,
+                    ctx->curr_pic->dec_idx, ctx->curr_pic->poc);
                 store_picture(ctx->dpb, ctx->curr_pic);
                 mvc_end_picture(ctx, ctx->curr_pic);
             }
@@ -353,6 +373,7 @@ PUBLIC int undo264_decode_nal(Undo264Decoder *dec, const uint8_t *buf, const uin
     // error path: we arrive here after longjmp
     ctx->jmp_armed = 0;
     ctx->failed = 1;
+    LOG_INFO(ctx, "error: %s (%s, %s:%d)", ctx->err.msg, undo264_status_string(ctx->err.code), ctx->err.file, ctx->err.line);
 
     return ctx->err.code;
 }
@@ -362,6 +383,7 @@ PUBLIC void undo264_flush(Undo264Decoder *dec) {
     if (!dec) return;
     Undo264Context *ctx = (Undo264Context*)dec;
 
+    LOG_DEBUG(ctx, "end of the stream");
     if (setjmp(ctx->err_jmp) == 0) {
         mvc_flush_all(ctx);
 
@@ -383,6 +405,7 @@ PUBLIC void undo264_set_dump_info(Undo264Decoder *dec, bool enable) {
     if (!dec) return;
     Undo264Context *ctx = (Undo264Context*)dec;
     ctx->settings.dump_info = enable;
+    LOG_DEBUG(ctx, "info dump turned %s, from the next access unit", enable ? "on" : "off");
 }
 
 PUBLIC int undo264_get_next_frame_info(Undo264Decoder *dec, Undo264FrameInfo *info_out) {
@@ -497,6 +520,7 @@ PUBLIC void undo264_reset(Undo264Decoder *dec) {
 
     Undo264Context *ctx = (Undo264Context*)dec;
 
+    LOG_DEBUG(ctx, "decoder reset");
     output_queue_clear(ctx->output_queue, ctx);
     ctx->output_queue->frames_appended = 0;
     mvc_reset_decoding(ctx);

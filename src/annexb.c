@@ -14,6 +14,30 @@
 
 
 
+const char *nal_type_to_string(int type) {
+    switch (type) {
+        case NAL_CODED_SLICE_OF_NON_IDR_PICTURE:   return "non-IDR slice";
+        case NAL_CODED_SLICE_DATA_PARTITION_A:     return "slice data partition A";
+        case NAL_CODED_SLICE_DATA_PARTITION_B:     return "slice data partition B";
+        case NAL_CODED_SLICE_DATA_PARTITION_C:     return "slice data partition C";
+        case NAL_CODED_SLICE_OF_IDR_PICTURE:       return "IDR slice";
+        case NAL_SEI:                              return "SEI";
+        case NAL_SPS:                              return "SPS";
+        case NAL_PPS:                              return "PPS";
+        case NAL_AUD:                              return "access unit delimiter";
+        case NAL_EOSEQ:                            return "end of sequence";
+        case NAL_EOSTREAM:                         return "end of stream";
+        case NAL_FILLER_DATA:                      return "filler data";
+        case NAL_SPS_EXTENSION:                    return "SPS extension";
+        case NAL_PREFIX:                           return "prefix";
+        case NAL_SUBSET_SPS:                       return "subset SPS";
+        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE: return "auxiliary slice";
+        case NAL_CODED_SLICE_EXTENSION:            return "coded slice extension";
+        default:                                   return "reserved or unspecified";
+    }
+}
+
+
 /* Parses the NAL unit header extension, if the NAL unit type has one.
  * Must be called once nal->data/size/type are set, data being the RBSP (emulation prevention bytes
  * already removed, which matters: the extension bytes are subject to emulation prevention like the rest).

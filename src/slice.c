@@ -875,8 +875,8 @@ void CAFUNC(read_macroblock,
         (IS_P_SLICE(sh->slice_type) && mb_type > 30)  ||
         (IS_B_SLICE(sh->slice_type) && mb_type > 48)) {
 
-        printf("mb_type out of bounds for %s slice : got %d (mbAddr:%d)\n",
-            slice_type_to_string(sh->slice_type), mb_type, mb->mbAddr);
+        LOG_WARN(ctx, "mb_type %d out of range for a macroblock of a %s slice (mbAddr %d)",
+            (int)mb_type, slice_type_to_string(sh->slice_type), mb->mbAddr);
         return;
     }
 

@@ -14,6 +14,7 @@
 #include "util/sliceutil.h"
 #include "dpb.h"
 #include "mvc.h"
+#include "log.h"
 
 
 
@@ -170,6 +171,25 @@ static always_inline void pred_weight_table(uint8_t type, SliceHeader *sh, Undo2
 }
 
 
+static inline void log_pred_weight_table(const SliceHeader *sh, const Undo264Context *ctx) {
+    bool chroma = sh->sps->chroma_format_idc != 0;
+
+    LOG_DEBUG(ctx, "  explicit weights (weight/offset): log2 denominator %u luma, %u chroma",
+        ctx->wpred.luma_log2_weight_denom, chroma ? ctx->wpred.chroma_log2_weight_denom : 0);
+    for (int list = L0; list <= (IS_B_SLICE(sh->slice_type) ? L1 : L0); list++) {
+        unsigned size = (list == L0 ? sh->num_ref_idx_l0_active_minus1 : sh->num_ref_idx_l1_active_minus1) + 1;
+        for (unsigned i = 0; i < size; i++) {
+            LogLine line = {0};
+            log_line_add(&line, "Y %d/%d", ctx->wpred.luma_weight[list][i], ctx->wpred.luma_offset[list][i]);
+            for (int c = 0; c < 2 && chroma; c++) {
+                log_line_add(&line, ", %s %d/%d", c ? "Cr" : "Cb", ctx->wpred.chroma_weight[list][i][c], ctx->wpred.chroma_offset[list][i][c]);
+            }
+            LOG_DEBUG(ctx, "    L%d refIdx %u: %s", list, i, line.text);
+        }
+    }
+}
+
+
 /* 7.3.3 */
 static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Context *ctx) {
 
@@ -199,11 +219,6 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     sh->first_mb   = first_mb;
     sh->slice_type = slice_type;
     sh->pps_id     = pps_id;
-
-    #ifdef VERBOSE_LOG
-        printf("DECODING %s SLICE\n", slice_type_to_string(sh->slice_type));
-        printf("  first_mb:%d\n", sh->first_mb);
-    #endif
 
 
     bool i_slice  = IS_I_SLICE(sh->slice_type);
@@ -286,6 +301,8 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     }
     ctx->current_slice->p_pic = ctx->curr_pic;
 
+    LOG_INFO(ctx, "%s slice: view %d, frame_num %u, POC %d, first_mb %u%s", slice_type_to_string(sh->slice_type),
+        ctx->curr_pic->view_idx, sh->frame_num, ctx->curr_pic->poc, sh->first_mb, sh->idr_pic_flag ? ", IDR" : "");
 
 
 
@@ -335,6 +352,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
         (pps->weighted_bipred_idc == 1 && b_slice)) {
 
         pred_weight_table(sh->slice_type, sh, ctx);
+        if (LOG_ENABLED(ctx, UNDO264_LOG_DEBUG)) log_pred_weight_table(sh, ctx);
     }
 
     if (nal_unit->ref_idc != 0) {
@@ -345,9 +363,6 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     if (sh->first_mb == 0) {
         // calculate POC only now, because MMCO 5 can occur and infer POC = 0
         derive_poc(ctx->dpb, ctx->curr_pic);
-        #ifdef VERBOSE_LOG
-                printf(" POC : %d\n\n", ctx->curr_pic->poc);
-        #endif
     }
 
 
@@ -372,9 +387,18 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
         }
     }
 
-    if (pps->num_slice_groups_minus1 > 0) {
-
+    LOG_DEBUG(ctx, "  SPS %u, PPS %u, nal_ref_idc %d, QP %d, poc_lsb %d, idr_pic_id %u", sps->sps_id, pps->pps_id,
+        nal_unit->ref_idc, pps->pic_init_qp + sh->slice_qp_delta, sh->poc_lsb, sh->idr_pic_id);
+    if (p_slice || sp_slice || b_slice) {
+        LOG_DEBUG(ctx, "  reference counts %u/%u, weighted prediction %s%s", sh->num_ref_idx_l0_active_minus1 + 1,
+            b_slice ? sh->num_ref_idx_l1_active_minus1 + 1 : 0,
+            b_slice ? (pps->weighted_bipred_idc == 1 ? "explicit" : pps->weighted_bipred_idc == 2 ? "implicit" : "off")
+                    : (pps->weighted_pred_flag ? "explicit" : "off"),
+            !b_slice ? "" : sh->direct_spatial_mv_pred_flag ? ", spatial direct" : ", temporal direct");
     }
+    LOG_DEBUG(ctx, "  deblocking %s, alpha offset %d, beta offset %d, cabac_init_idc %u",
+        sh->disable_deblocking_filter_idc == 1 ? "off" : sh->disable_deblocking_filter_idc == 2 ? "inside of the slice only" : "on",
+        sh->slice_alpha_c0_offset_div2 * 2, sh->slice_beta_offset_div2 * 2, sh->cabac_init_idc);
 }
 
 #endif //H264_SLICE_H

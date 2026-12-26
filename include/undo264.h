@@ -88,6 +88,21 @@ const char *undo264_status_string(int status);
  * Decoder settings, fixed for the lifetime of a decoder
  * --------------------------------------------------------------------------------------------------------------- */
 
+/* Logging: nothing global, each decoder has its own verbosity and its own destination for its messages */
+enum {
+    UNDO264_LOG_QUIET = 0,  // nothing is logged, errors are only reported by the status codes
+    UNDO264_LOG_INFO  = 1,  // errors, warnings (oddities that do not stop the decoder), and one line per parameter
+                            // set, slice and picture
+    UNDO264_LOG_DEBUG = 2,  // also the NAL units, the content of the parameter sets and of the slice headers, the
+                            // reference lists and their modifications, the MMCOs, the DPB, output and MVC operations.
+                            // The macroblocks are not logged, see "Picture dump" below for them
+};
+
+/* message is a single line without a newline at the end, only valid during the call. level is the lowest verbosity
+ * the message is logged at (UNDO264_LOG_INFO or UNDO264_LOG_DEBUG). It is called from the thread that is using the
+ * decoder, and must not call the functions of undo264 on that decoder. */
+typedef void (*Undo264LogCallback)(void *opaque, int level, const char *message);
+
 enum {
     UNDO264_SIMD_NONE = 0,
     UNDO264_SIMD_SSE  = 1 << 0,
@@ -109,9 +124,17 @@ typedef struct Undo264Settings {
     /* UNDO264_SIMD_* mask of the instruction sets the decoder may use. It is intersected with what the CPU supports
      * and what undo264 was compiled with, so UNDO264_SIMD_ALL is always safe. */
     unsigned simd;
+
+    /* UNDO264_LOG_* */
+    int verbosity;
+
+    /* where the messages go, stderr if NULL. log_opaque is passed back to it as is */
+    Undo264LogCallback log_callback;
+    void *log_opaque;
 } Undo264Settings ;
 
-/* all_views = false, deblock = true, dump_info = false, simd = UNDO264_SIMD_ALL */
+/* all_views = false, deblock = true, dump_info = false, simd = UNDO264_SIMD_ALL, verbosity = UNDO264_LOG_QUIET,
+ * log_callback = NULL. Always start from these values: a later version may add settings. */
 void undo264_default_settings(Undo264Settings *settings);
 
 
