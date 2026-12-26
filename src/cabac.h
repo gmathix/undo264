@@ -29,7 +29,7 @@ typedef struct CabacContext {
 
 
 
-CabacContext *make_cabac_ctx(Undo264Context *ctx);
+CabacContext *make_cabac_ctx(void);
 void free_cabac_ctx(CabacContext *cactx);
 
 

@@ -6,7 +6,6 @@
 
 #include <stdalign.h>
 
-#include "tests/profiler.h"
 #include "util/mbutil.h"
 
 
@@ -16,11 +15,16 @@ const int8_t val_mps[1024];
 
 
 
-CabacContext *make_cabac_ctx(Undo264Context *ctx) {
-    CabacContext *cactx = calloc_check(1, sizeof(CabacContext), ctx);
+CabacContext *make_cabac_ctx(void) {
+    CabacContext *cactx = calloc(1, sizeof(CabacContext));
+    if (!cactx) return NULL;
 
-    cactx->p_state_idx = calloc_check(1024, sizeof(int8_t), ctx);
-    cactx->val_mps     = calloc_check(1024, sizeof(int8_t), ctx);
+    cactx->p_state_idx = calloc(1024, sizeof(int8_t));
+    if (!cactx->p_state_idx) { free(cactx); return NULL; }
+
+    cactx->val_mps     = calloc(1024, sizeof(int8_t));
+    if (!cactx->val_mps) { free(cactx->p_state_idx); free(cactx); return NULL; }
+
 
     memcpy(cactx->p_state_idx, p_state_idx, sizeof(p_state_idx));
     memcpy(cactx->val_mps, val_mps, sizeof(val_mps));

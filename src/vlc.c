@@ -78,3 +78,16 @@ uint16_t get_vlc_length(MultiVLC *mv, int table_idx, BitReader *br) {
     uint16_t bits = bitreader_peek_bits(br, mv->tables[table_idx].max_bits);
     return mv->tables[table_idx].lookup_length[bits];
 }
+
+
+void free_vlc(VLCTable *vlc) {
+    free(vlc->lookup_symbol);
+    free(vlc->lookup_length);
+}
+
+void free_multi_vlc(MultiVLC *multi_vlc) {
+    for (int i = 0; i < multi_vlc->num_tables; i++) {
+        free_vlc(&multi_vlc->tables[i]);
+    }
+    free(multi_vlc->tables);
+}

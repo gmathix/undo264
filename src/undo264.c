@@ -105,10 +105,10 @@ Undo264Context *undo264_context_make(void) {
 void decoder_init(Undo264Context *ctx) {
     /* structs initialization */
 
-    CabacContext *cactx = make_cabac_ctx(ctx);
+    CabacContext *cactx = make_cabac_ctx();
     ctx->cabac = cactx;
 
-    CavlcContext *cavlc = make_cavlc(ctx);
+    CavlcContext *cavlc = make_cavlc_ctx();
     ctx->cavlc = cavlc;
     cavlc_init(ctx, cavlc);
 

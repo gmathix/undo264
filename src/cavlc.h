@@ -67,7 +67,7 @@ typedef struct CavlcContext {
 } CavlcContext;
 
 
-CavlcContext *make_cavlc(Undo264Context *ctx);
+CavlcContext *make_cavlc_ctx(void);
 void free_cavlc_ctx(CavlcContext *cavlc);
 void cavlc_init(Undo264Context *ctx, CavlcContext *cavlc);
 
