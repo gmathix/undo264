@@ -97,8 +97,8 @@ void process_curr_nal_payload(BitReader *br, Undo264Context *ctx) {
 
     size_t size = 0;
     while ((br->byte_pos + (br->cache_pos >> 3)) <  br->size && // reach end of buffer
-          ((br->byte_pos + (br->cache_pos >> 3)) >= br->size-3 || bitreader_peek_bits(br,24) != 1) && // find next 00 00 01 start code
-          ((br->byte_pos + (br->cache_pos >> 3)) >= br->size-4 || bitreader_peek_bits(br,32) != 1)) { // find next 00 00 00 01 start code
+          ((br->byte_pos + (br->cache_pos >> 3)) + 3 >= br->size || bitreader_peek_bits(br,24) != 1) && // find next 00 00 01 start code
+          ((br->byte_pos + (br->cache_pos >> 3)) + 4 >= br->size || bitreader_peek_bits(br,32) != 1)) { // find next 00 00 00 01 start code
         size++;
         bitreader_skip_bits(br, 8);
     }
@@ -114,7 +114,7 @@ void process_curr_nal_payload(BitReader *br, Undo264Context *ctx) {
     size_t rbsp_size = 0;
     nal->data = nal_to_rbsp(
         br->data + (br->byte_pos + (br->cache_pos >> 3)) + 1, // remove header byte from payload
-        size-1, &rbsp_size, ctx);
+        size ? size-1 : 0, &rbsp_size, ctx); // size is 0 between two start codes in a row
 
     nal->size = rbsp_size;
     nal->ref_idc = (header >> 5) & 0x03;
