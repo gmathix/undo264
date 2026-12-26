@@ -87,7 +87,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     if (subset) {
         /* The base view of an MVC stream decodes without them: ignore what is out of scope instead of failing */
         if (!profile_is_supported_mvc(profile_idc)) {
-            #ifdef SLICES_LOG
+            #ifdef VERBOSE_LOG
                 printf("IGNORING SUBSET SPS of profile %d\n", profile_idc);
             #endif
             return SPS_IGNORED;
@@ -251,7 +251,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 
 /* 7.3.2.1.1 */
 int decode_sps(Undo264Context *ctx) {
-    #ifdef SLICES_LOG
+    #ifdef VERBOSE_LOG
         printf("READING SPS\n");
     #endif
 
@@ -333,7 +333,7 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
 
 /* 7.3.2.1.3 / G.7.3.2.1.3: subset_seq_parameter_set_rbsp() */
 int decode_subset_sps(Undo264Context *ctx) {
-    #ifdef SLICES_LOG
+    #ifdef VERBOSE_LOG
         printf("READING SUBSET SPS\n");
     #endif
 
@@ -361,7 +361,7 @@ int decode_subset_sps(Undo264Context *ctx) {
 
 /* 7.3.2.2 */
 int decode_pps(Undo264Context *ctx) {
-    #ifdef SLICES_LOG
+    #ifdef VERBOSE_LOG
         printf("READING PPS\n");
     #endif
 

@@ -198,7 +198,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     sh->slice_type = slice_type;
     sh->pps_id     = pps_id;
 
-    #ifdef SLICES_LOG
+    #ifdef VERBOSE_LOG
         printf("DECODING %s SLICE\n", slice_type_to_string(sh->slice_type));
         printf("  first_mb:%d\n", sh->first_mb);
     #endif
@@ -342,7 +342,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     if (sh->first_mb == 0) {
         // calculate POC only now, because MMCO 5 can occur and infer POC = 0
         derive_poc(ctx->dpb, ctx->curr_pic);
-        #ifdef SLICES_LOG
+        #ifdef VERBOSE_LOG
                 printf(" POC : %d\n", ctx->curr_pic->poc);
         #endif
     }

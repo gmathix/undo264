@@ -490,7 +490,7 @@ static void process_mmcos(Picture *pic, const Undo264Context *ctx) {
 
 /** ==================== REFERENCE PICTURE LISTS MANAGEMENT ==================== **/
 
-#if SLICES_LOG
+#if VERBOSE_LOG
 static void print_ref_lists(Picture *pic, DPB *dpb) {
     printf("** CurrPOC: %d L0:\n", pic->poc);
     for (unsigned i = 0; i < pic->sh->num_ref_idx_l0_active_minus1+1; i++) {
@@ -781,13 +781,13 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
 
         if (is_l0 ? (type%5 == 2 || type%5 == 4) : (type%5 != 1)) continue;
 
-        #ifdef SLICES_LOG
+        #ifdef VERBOSE_LOG
             printf("  * l%d modifications\n", list);
         #endif
         int refIdxLX = 0;
         int modif_flag = read_u(br, 1);
         if (!modif_flag) {
-            #ifdef SLICES_LOG
+            #ifdef VERBOSE_LOG
                 printf("    no modification\n");
             #endif
             continue;
@@ -796,7 +796,7 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
         uint32_t modif_idc = 0;
         do {
             modif_idc = read_ue(br);
-            #ifdef SLICES_LOG
+            #ifdef VERBOSE_LOG
                 printf("   modif_idc:%d\n", modif_idc);
             #endif
             if (modif_idc == 0 || modif_idc == 1) {
@@ -816,7 +816,7 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
         } while (modif_idc != 3);
     }
 
-#if SLICES_LOG
+#if VERBOSE_LOG
     print_ref_lists(ctx->curr_pic, ctx->dpb);
 #endif
 }
@@ -905,7 +905,7 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
             do {
                 mmco = read_ue(br);
 
-                #ifdef SLICES_LOG
+                #ifdef VERBOSE_LOG
                     printf("mmco:%d\n", mmco);
                 #endif
                 if (mmco == 1 || mmco == 3) {
@@ -922,7 +922,7 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
                 }
             } while (mmco != 0);
         } else {
-            #ifdef SLICES_LOG
+            #ifdef VERBOSE_LOG
                 printf("no MMCOs\n");
             #endif
         }

@@ -185,19 +185,19 @@ single-config generators default to `Release`.
 
 Pass with `-D<option>=<value>` at configure time.
 
-| Option                 | Default   | Effect                                                                                              |
-|------------------------|-----------|-----------------------------------------------------------------------------------------------------|
-| `UNDO264_COMPILER`     | `gcc`     | `gcc` or `clang`. Ignored if you set `CMAKE_C_COMPILER`, the `CC` environment variable or a toolchain file. |
-| `CMAKE_BUILD_TYPE`     | `Release` | `Release`, `Debug` or `RelWithDebInfo`. `Debug` also defines `SLICES_LOG=1`.                        |
+| Option                 | Default   | Effect                                                                                                                                                                                                                     |
+|------------------------|-----------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `UNDO264_COMPILER`     | `gcc`     | `gcc` or `clang`. Ignored if you set `CMAKE_C_COMPILER`, the `CC` environment variable or a toolchain file.                                                                                                                |
+| `CMAKE_BUILD_TYPE`     | `Release` | `Release`, `Debug` or `RelWithDebInfo`. `Debug` also defines `VERBOSE_LOG=1`.                                                                                                                                              |
 | `USE_NATIVE_ARCH`      | `ON`      | Adds `-march=native` (native builds on macOS/Linux/Windows only). SIMD is currently x86-only, other architectures build and run using the plain C paths. For cross builds, pass your own `-march` through `CMAKE_C_FLAGS`. |
-| `ENABLE_ASAN`          | `OFF`     | Builds with AddressSanitizer. Cannot be combined with `ENABLE_MSAN`.                                |
-| `ENABLE_UBSAN`         | `OFF`     | Builds with UndefinedBehaviorSanitizer.                                                             |
-| `ENABLE_MSAN`          | `OFF`     | Builds with MemorySanitizer. Requires Clang on Linux.                                               |
-| `BUILD_TOOLS`          | `ON`      | Also builds `gen_rgb_video` and `compare_streams`.                                                  |
-| `COPY_MINGW_RUNTIME`   | `OFF`     | MinGW only: copies the runtime DLLs next to the executables after building.                         |
-| `BUILD_FUZZERS`        | `OFF`     | Builds the `fuzz_decoder` AFL++ target (needs `afl-clang-fast` as the C compiler). See [Fuzzing](#fuzzing). |
-| `FUZZ_ENGINE`          | `-fsanitize=fuzzer` | Fuzzing engine flags. With `afl-clang-fast` this links AFL++'s libFuzzer-compatible driver; also accepts `$LIB_FUZZING_ENGINE` under OSS-Fuzz/ClusterFuzzLite. |
-| `BUILD_REPLAY_TARGETS` | `OFF`     | Builds `replay_asan`, `replay_ubsan` and `replay_msan`, to replay crashes found by the fuzzers (needs Clang on Linux). |
+| `ENABLE_ASAN`          | `OFF`     | Builds with AddressSanitizer. Cannot be combined with `ENABLE_MSAN`.                                                                                                                                                       |
+| `ENABLE_UBSAN`         | `OFF`     | Builds with UndefinedBehaviorSanitizer.                                                                                                                                                                                    |
+| `ENABLE_MSAN`          | `OFF`     | Builds with MemorySanitizer. Requires Clang on Linux.                                                                                                                                                                      |
+| `BUILD_TOOLS`          | `ON`      | Also builds `gen_rgb_video` and `compare_streams`.                                                                                                                                                                         |
+| `COPY_MINGW_RUNTIME`   | `OFF`     | MinGW only: copies the runtime DLLs next to the executables after building.                                                                                                                                                |
+| `BUILD_FUZZERS`        | `OFF`     | Builds the `fuzz_decoder` AFL++ target (needs `afl-clang-fast` as the C compiler). See [Fuzzing](#fuzzing).                                                                                                                |
+| `FUZZ_ENGINE`          | `-fsanitize=fuzzer` | Fuzzing engine flags. With `afl-clang-fast` this links AFL++'s libFuzzer-compatible driver; also accepts `$LIB_FUZZING_ENGINE` under OSS-Fuzz/ClusterFuzzLite.                                                             |
+| `BUILD_REPLAY_TARGETS` | `OFF`     | Builds `replay_asan`, `replay_ubsan` and `replay_msan`, to replay crashes found by the fuzzers (needs Clang on Linux).                                                                                                     |
 
 Notes:
 - Sanitizers are ignored with a warning on MinGW GCC, which doesn't ship sanitizer runtimes.

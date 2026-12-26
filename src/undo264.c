@@ -269,7 +269,7 @@ int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             }
 
 
-            #ifdef SLICES_LOG
+            #ifdef VERBOSE_LOG
                 printf("done slice %lu %s(frame_num %d, pic %lu)\n\n",
                     ctx->prf->total_frames, slice->p_pic->sh->idr_pic_flag ? "(IDR) " : "", sh->frame_num, ctx->prf->total_frames);
             #endif
