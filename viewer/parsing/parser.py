@@ -59,7 +59,7 @@ def _parse_info(c: dict) -> InfoRecord:
         warnings.warn("mb_types_code table size differs from MbType enum", stacklevel=3)
     return InfoRecord(
         schema_version=c["schema_version"],
-        cli_options=dict(c["decoding_cli_options"]),
+        cli_options=dict(c["undo264 settings"]),
         mb_types_code=tuple(c["mb_types_code"]),
         sub_mb_types_code=tuple(c["sub_mb_types_code"]),
         intra_pred_4x4_8x8_mode_code=tuple(c["intra_pred_4x4_8x8_mode_code"]),
