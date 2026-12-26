@@ -232,7 +232,7 @@ endfunction()
 
 # ---- Main Target ---------------------------------------------------
 add_library(undo264_core STATIC ${UNDO264_SOURCES})
-target_include_directories(undo264_core PUBLIC src)
+target_include_directories(undo264_core PUBLIC include src)
 target_link_libraries(undo264_core PUBLIC
         ${UNDO264_LIBM} undo264_warnings undo264_sanitizers undo264_link)
 target_compile_definitions(undo264_core PUBLIC
