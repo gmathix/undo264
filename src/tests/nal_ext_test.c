@@ -1,6 +1,6 @@
 /*
  * Unit test for the NAL header extension parsing (nal_parse_header_extension()), going through the same
- * Annex B extraction path as the decoder (find_next_nal_unit()), so that the emulation prevention interaction
+ * Annex B extraction path as the decoder (process_curr_nal_payload()), so that the emulation prevention interaction
  * is covered: the 3 bytes of nal_unit_header_mvc_extension() are escaped like the rest of the NAL unit.
  *
  * Run with no arguments, exit code is the number of failed checks.
@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../decoder.h"
+#include "../undo264_internal.h"
 #include "../annexb.h"
 
 static int failures = 0;
@@ -44,17 +44,22 @@ static const uint8_t stream[] = {
     0x00, 0x00, 0x01, 0x67, 0x01,
 };
 
+/* the next NAL unit, found as undo264_decode_nal() does. Its payload is valid until the next call */
+static const uint8_t *pos = stream;
 static void next(Undo264Context *ctx, NalUnit **out) {
+    const uint8_t *end = stream + sizeof(stream);
+    pos = undo264_find_start_code(pos, end);
+    bitreader_init(ctx->nal_br, pos, end - pos);
+
     memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
     process_curr_nal_payload(ctx->nal_br, ctx);
     *out = ctx->next_nal_unit;
 }
 
 int main(void) {
-    Undo264Context *ctx = undo264_context_make();
-    if (!ctx) return 255;
-    decoder_init(ctx);
-    bitreader_init(ctx->nal_br, stream, sizeof(stream));
+    Undo264Decoder *dec = undo264_alloc(NULL);
+    if (!dec) return 255;
+    Undo264Context *ctx = (Undo264Context *)dec;
 
     NalUnit *n;
 
@@ -70,7 +75,6 @@ int main(void) {
     CHECK_(n->mvc.inter_view_flag == 0, "nal 0 inter_view_flag");
     CHECK_(n->size == 6 && nal_payload_size(n) == 3, "nal 0 sizes %zu/%zu", n->size, nal_payload_size(n));
     CHECK_(nal_payload_size(n) == 3 && !memcmp(nal_payload(n), "\x11\x22\x33", 3), "nal 0 payload");
-    free((uint8_t*)n->data); n->data = NULL;
 
     /* 1: emulation prevention byte inside of the extension */
     next(ctx, &n);
@@ -81,25 +85,21 @@ int main(void) {
           n->mvc.temporal_id == 0 && n->mvc.anchor_pic_flag == 0 && n->mvc.inter_view_flag == 1,
           "nal 1 fields: %d %d %d %d %d %d", n->mvc.non_idr_flag, n->mvc.priority_id, n->mvc.view_id,
           n->mvc.temporal_id, n->mvc.anchor_pic_flag, n->mvc.inter_view_flag);
-    free((uint8_t*)n->data); n->data = NULL;
 
     /* 2: untouched path */
     next(ctx, &n);
     CHECK_(n->data != NULL && n->type == NAL_CODED_SLICE_OF_NON_IDR_PICTURE, "nal 2 header");
     CHECK_(n->ext_size == 0 && !n->mvc.valid && n->size == 2 && nal_payload(n) == n->data, "nal 2 must be unchanged");
-    free((uint8_t*)n->data); n->data = NULL;
 
     /* 3: SVC extension, unsupported but must be recognized as such and not be parsed as MVC */
     next(ctx, &n);
     CHECK_(n->data != NULL && n->type == NAL_CODED_SLICE_EXTENSION, "nal 3 header");
     CHECK_(n->svc_extension_flag == 1 && !n->mvc.valid && n->ext_size == 3, "nal 3 svc");
-    free((uint8_t*)n->data); n->data = NULL;
 
     /* 4: truncated, must not read out of bounds or claim a valid extension */
     next(ctx, &n);
     CHECK_(n->data != NULL && n->type == NAL_CODED_SLICE_EXTENSION, "nal 4 header");
     CHECK_(!n->mvc.valid && n->ext_size == 2 && nal_payload_size(n) == 0, "nal 4 truncated: ext_size %d", n->ext_size);
-    free((uint8_t*)n->data); n->data = NULL;
 
     /* 5: all fields at their maximum */
     next(ctx, &n);
@@ -107,9 +107,8 @@ int main(void) {
     CHECK_(n->mvc.view_id == 1023 && n->mvc.priority_id == 63 && n->mvc.temporal_id == 7 &&
           n->mvc.anchor_pic_flag && n->mvc.inter_view_flag && !n->mvc.non_idr_flag,
           "nal 5 fields: %d %d %d", n->mvc.view_id, n->mvc.priority_id, n->mvc.temporal_id);
-    free((uint8_t*)n->data); n->data = NULL;
 
-    decoder_free(ctx);
+    undo264_free(&dec);
     if (!failures) printf("nal_ext_test: all checks passed\n");
     return failures;
 }

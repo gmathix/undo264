@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../decoder.h"
+#include "../undo264_internal.h"
 #include "../annexb.h"
 #include "../ps.h"
 #include "../dequant.h"
@@ -326,12 +326,12 @@ static void test_stream(Undo264Context *ctx, const char *arg) {
     fclose(f);
 
     int nsps = 0;
-    bitreader_init(ctx->nal_br, data, size);
-    while (bitreader_bits_remaining(ctx->nal_br) > 8) {
+    const uint8_t *end = data + size;
+    for (const uint8_t *pos = undo264_find_start_code(data, end); pos < end; pos = undo264_find_start_code(pos, end)) {
+        bitreader_init(ctx->nal_br, pos, end - pos);
         memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
         process_curr_nal_payload(ctx->nal_br, ctx);
         NalUnit *nal = ctx->next_nal_unit;
-        if (!nal->data) break;
         if (nal->type == NAL_SPS) {
             bitreader_init(ctx->br, nal_payload(nal), nal_payload_size(nal));
             ctx->err.code = UNDO264_OK;
@@ -346,23 +346,22 @@ static void test_stream(Undo264Context *ctx, const char *arg) {
                 CHECK_(0, "%s: SPS failed: %s", path, ctx->err.msg);
             }
         }
-        free((uint8_t*)nal->data); nal->data = NULL;
     }
     CHECK_(nsps > 0, "%s: no SPS found", path);
     free(data);
 }
 
 int main(int argc, char **argv) {
-    Undo264Context *ctx = undo264_context_make();
-    if (!ctx) return 255;
-    decoder_init(ctx);
+    Undo264Decoder *dec = undo264_alloc(NULL);
+    if (!dec) return 255;
+    Undo264Context *ctx = (Undo264Context *)dec;
     ctx->jmp_armed = 1;
 
     test_subset_sps(ctx);
     test_pps_and_scaling(ctx);
     for (int i = 1; i < argc; i++) test_stream(ctx, argv[i]);
 
-    decoder_free(ctx);
+    undo264_free(&dec);
     if (!failures) printf("ps_test: all checks passed\n");
     return failures;
 }
