@@ -1,6 +1,6 @@
 # undo264
 
-A H.264 decoder and viewer written in C
+A H.264 decoder library, command line decoder and viewer, written in C
 
 
 # Features and Scope
@@ -95,6 +95,9 @@ Below is a table with the decoding speeds in FPS shown above :
 ![architecture_diagram.png](architecture_diagram.png)  
 *Diagram describing the architecture of H.264 decoding*
 
+undo264 is a library (`libundo264`) whose public API is `include/undo264.h`. The command line decoder (`src/main.c`), the
+fuzz target and the replay targets are programs built on top of it.
+
 The SIMD/scalar functions dispatch is done at runtime, using a DSPContext structure that holds function pointers,
 allowing runtime dispatch with CPU features detection.
 
@@ -160,13 +163,14 @@ See ```undo264 --help``` to view command-line options.
 | Preset            | Platform | Build type       | Purpose                                                              |
 |-------------------|----------|------------------|----------------------------------------------------------------------|
 | `release`         | Unix     | Release (`-O3`)  | Normal use                                                           |
-| `debug`           | Unix     | Debug (`-O0 -g3`)| Development and debugging, enables `SLICES_LOG`                      |
+| `debug`           | Unix     | Debug (`-O0 -g3`)| Development and debugging                                            |
 | `debug_sanitize`  | Unix     | Debug            | Bug hunting with sanitizers: ASan + UBSan by default (much slower)   |
 | `replay_targets`  | Linux    | Debug            | Builds `replay_asan`, `replay_ubsan` and `replay_msan` with Clang    |
 | `win-release`     | Windows  | Release (`-O3`)  | Normal use with MinGW GCC/Clang, copies the runtime DLLs             |
 | `win-debug`       | Windows  | Debug            | Development with MinGW GCC/Clang, copies the runtime DLLs            |
 
 Build presets with the same names exist for `release`, `debug`, `debug_sanitize`, `replay_targets`, `win-release` and `win-debug`.
+`ctest --preset <name>` runs the unit tests with any of them but `replay_targets`.
 
 The `release` and `win-release` presets use `-march=native`, so the binary is tuned to the machine that built it and may crash
 with an illegal instruction on older CPUs. Don't build on one machine and run the binary on another.
@@ -188,18 +192,24 @@ Pass with `-D<option>=<value>` at configure time.
 | Option                 | Default   | Effect                                                                                                                                                                                                                     |
 |------------------------|-----------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `UNDO264_COMPILER`     | `gcc`     | `gcc` or `clang`. Ignored if you set `CMAKE_C_COMPILER`, the `CC` environment variable or a toolchain file.                                                                                                                |
-| `CMAKE_BUILD_TYPE`     | `Release` | `Release`, `Debug` or `RelWithDebInfo`. `Debug` also defines `VERBOSE_LOG=1`.                                                                                                                                              |
+| `CMAKE_BUILD_TYPE`     | `Release` | `Release`, `Debug` or `RelWithDebInfo`.                                                                                                                                                                                    |
+| `BUILD_SHARED_LIBS`    | `OFF`     | Builds `libundo264` as a shared library instead of a static one. It only exports the functions of `undo264.h`.                                                                                                             |
+| `BUILD_CLI`            | `ON` \*   | Builds the `undo264` command line decoder.                                                                                                                                                                                 |
+| `BUILD_TESTS`          | `ON` \*   | Builds the unit tests, run them with `ctest`.                                                                                                                                                                              |
 | `USE_NATIVE_ARCH`      | `ON`      | Adds `-march=native` (native builds on macOS/Linux/Windows only). SIMD is currently x86-only, other architectures build and run using the plain C paths. For cross builds, pass your own `-march` through `CMAKE_C_FLAGS`. |
 | `ENABLE_ASAN`          | `OFF`     | Builds with AddressSanitizer. Cannot be combined with `ENABLE_MSAN`.                                                                                                                                                       |
 | `ENABLE_UBSAN`         | `OFF`     | Builds with UndefinedBehaviorSanitizer.                                                                                                                                                                                    |
 | `ENABLE_MSAN`          | `OFF`     | Builds with MemorySanitizer. Requires Clang on Linux.                                                                                                                                                                      |
-| `BUILD_TOOLS`          | `ON`      | Also builds `gen_rgb_video` and `compare_streams`.                                                                                                                                                                         |
+| `BUILD_TOOLS`          | `ON` \*   | Builds the `gen_rgb_video` and `compare_streams` helper tools.                                                                                                                                                             |
 | `COPY_MINGW_RUNTIME`   | `OFF`     | MinGW only: copies the runtime DLLs next to the executables after building.                                                                                                                                                |
 | `BUILD_FUZZERS`        | `OFF`     | Builds the `fuzz_decoder` AFL++ target (needs `afl-clang-fast` as the C compiler). See [Fuzzing](#fuzzing).                                                                                                                |
 | `FUZZ_ENGINE`          | `-fsanitize=fuzzer` | Fuzzing engine flags. With `afl-clang-fast` this links AFL++'s libFuzzer-compatible driver; also accepts `$LIB_FUZZING_ENGINE` under OSS-Fuzz/ClusterFuzzLite.                                                             |
 | `BUILD_REPLAY_TARGETS` | `OFF`     | Builds `replay_asan`, `replay_ubsan` and `replay_msan`, to replay crashes found by the fuzzers (needs Clang on Linux).                                                                                                     |
 
+\* `OFF` when undo264 is a subproject of another CMake project.
+
 Notes:
+- Logging is not a build option, it is chosen at runtime: see [Logging](#logging).
 - Sanitizers are ignored with a warning on MinGW GCC, which doesn't ship sanitizer runtimes.
 - Options are cached in the build directory. When switching sanitizers or compilers, use a fresh build directory
   or add `--fresh` to the configure command (CMake ≥ 3.24).
@@ -240,7 +250,7 @@ emcmake cmake -B build-wasm -DCMAKE_BUILD_TYPE=Release
 cmake --build build-wasm -j
 ```
 
-This produces `undo264.js` and `undo264.wasm` (built with `-msimd128`). It runs under Node with direct host
+This produces `libundo264.a`, and `undo264.js` and `undo264.wasm` (built with `-msimd128`), which run under Node with direct host
 filesystem access (`NODERAWFS`).
 
 ### Windows
@@ -259,6 +269,88 @@ Use a fresh build directory if it already picked another compiler.
 cmake --install build/release --prefix /usr/local
 ```
 
+This installs the `undo264` executable, the library, its header `undo264.h`, and the files that let CMake and pkg-config
+find it.
+
+
+# Using undo264 as a library
+
+The whole API is in [include/undo264.h](include/undo264.h), which documents every function. The decoder is fed one NAL unit
+at a time from a buffer that holds an Annex B stream, and gives decoded frames back in output order:
+
+```c
+#include <undo264.h>
+
+Undo264Settings settings;
+undo264_default_settings(&settings);
+settings.all_views = true;                           // MVC: decode the non-base views too
+Undo264Decoder *dec = undo264_alloc(&settings);
+
+const uint8_t *nal = undo264_find_start_code(buf, end);
+int ret;
+do {
+    ret = undo264_decode_nal(dec, nal, end, &nal);
+    if (ret == UNDO264_END) undo264_flush(dec);      // end of the stream: output what is left in the DPB
+
+    Undo264FrameInfo info;
+    while (undo264_get_next_frame_info(dec, &info) == UNDO264_OK) {
+        for (int v = 0; v < info.num_views; v++) {   // one picture per view, 1 for a stream that is not MVC
+            Undo264Picture pic;
+            undo264_get_frame(dec, &pic);
+            // pic.planes[0..2], pic.stride_y, pic.width_y ... valid until the next frame is fetched
+        }
+    }
+} while (ret == UNDO264_OK || ret == UNDO264_AGAIN); // AGAIN: nal did not move, it is decoded by the next call
+
+if (ret != UNDO264_END) fprintf(stderr, "%s\n", undo264_error_message(dec));
+undo264_free(&dec);
+```
+
+- There is no global mutable state: several decoders can run at the same time in different threads.
+- `undo264_reset()` gets a decoder ready for another position of the stream, or recovers from an error.
+- With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_dump()` returns the JSON description of each
+  picture that the viewer uses.
+
+`src/main.c` is a complete example: the command line decoder only uses this API.
+
+### Linking
+
+With CMake, once undo264 is installed:
+```cmake
+find_package(undo264 REQUIRED)
+target_link_libraries(my_app PRIVATE undo264::undo264)
+```
+or from its sources, `undo264` being the directory of this repository (only the library is built by default):
+```cmake
+add_subdirectory(undo264)
+target_link_libraries(my_app PRIVATE undo264::undo264)
+```
+Without CMake (`--static` is only needed with the static library, which is the default):
+```shell
+gcc my_app.c $(pkg-config --cflags --libs --static undo264) -o my_app
+```
+
+### Logging
+
+The library prints nothing by default: errors are reported by the status codes and `undo264_error_message()`.
+Each decoder has its own verbosity, which does not depend on how undo264 was built:
+
+| `settings.verbosity`    | `undo264` option | What is logged                                                                             |
+|-------------------------|------------------|--------------------------------------------------------------------------------------------|
+| `UNDO264_LOG_QUIET` (0) | `-v 0` (default) | Nothing                                                                                    |
+| `UNDO264_LOG_INFO` (1)  | `-v 1`           | Errors, warnings, and one line per parameter set, slice and picture                        |
+| `UNDO264_LOG_DEBUG` (2) | `-v 2`           | Also the NAL units, the content of the parameter sets and slice headers, the reference lists and their modifications, the MMCOs, and the DPB, output and MVC operations |
+
+Messages go to stderr, prefixed with the address of their decoder, or to `settings.log_callback` if it is set:
+```c
+static void my_log(void *opaque, int level, const char *message) { /* one line, without a newline at the end */ }
+
+settings.verbosity    = UNDO264_LOG_DEBUG;
+settings.log_callback = my_log;
+settings.log_opaque   = my_data;
+```
+Macroblocks are not logged, the picture dump and the viewer are made for them.
+
 
 
 # Fuzzing
@@ -274,7 +366,8 @@ Example commands given below should be run in the fuzzing/ directory.
 **Requirements:** AFL++ built with LLVM mode (`afl-clang-fast` and `afl-fuzz` on your PATH), plus `llvm-symbolizer`
 for readable crash stack traces.
 
-The fuzz target is a standard `LLVMFuzzerTestOneInput` function (`fuzz_target.c`). `afl-clang-fast` links AFL++'s own
+The fuzz target is a standard `LLVMFuzzerTestOneInput` function (`fuzz_target.c`) that uses the library like the command
+line decoder does. The scripts only build the library and this target. `afl-clang-fast` links AFL++'s own
 libFuzzer-compatible driver (when it sees `-fsanitize=fuzzer`), so the same target runs in AFL++ persistent mode with no change.
 
 Two kinds of executables are built, in `build/afl/`:
