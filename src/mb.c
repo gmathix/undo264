@@ -273,6 +273,14 @@ const int8_t blk_2x2_neighbor_coords[4][4][2] = {
     } \
 
 
+const MacroblockMetadata unavailable_mb = {
+    .cbp_luma           = 15,
+    .mb_skip_flag       = 1,
+    .intra_modes_right  = {DC_PRED, DC_PRED, DC_PRED, DC_PRED},
+    .intra_modes_bottom = {DC_PRED, DC_PRED, DC_PRED, DC_PRED},
+};
+
+
 void init_blk_off_tables(Undo264Context *ctx) {
     memcpy(ctx->blk_off.blk_4x4_mb_neighbors, blk_4x4_mb_neighbors, sizeof(blk_4x4_mb_neighbors));
     memcpy(ctx->blk_off.blk_4x4_neighbor_idx, blk_4x4_neighbor_idx, sizeof(blk_4x4_neighbor_idx));
@@ -310,7 +318,7 @@ void decode_i_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
         for (int i8x8 = 0; i8x8 < 4; i8x8++) {
             for (int i4x4 = 0; i4x4 < 4; i4x4++) {
                 int blkIdx = map_4x4[i8x8*4 + i4x4];
-                int pred_mode = ctx->mb_metadata[mb->mbAddr].intra_NxN_pred_mode[blkIdx];
+                int pred_mode = mb->intra_modes[blkIdx];
                 intra_pred_4x4(mb, blkIdx, pred_mode, ctx);
                 if (mb->residuals.cbp_luma & (1 << i8x8)) {
                     ctx->dsp->transform_4x4(mb, blkIdx, ctx);
@@ -330,7 +338,7 @@ void decode_i_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
         }
     } else if (IS_INTRA8x8(mb->mb_type)) {
         for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-            int pred_mode = ctx->mb_metadata[mb->mbAddr].intra_NxN_pred_mode[i8x8];
+            int pred_mode = mb->intra_modes[i8x8];
             intra_pred_8x8(mb, i8x8, pred_mode, ctx);
             if (mb->residuals.cbp_luma & (1 << i8x8)) {
                 ctx->dsp->transform_8x8(mb, i8x8, ctx);

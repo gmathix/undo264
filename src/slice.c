@@ -40,7 +40,6 @@ void CAFUNC(read_residual_luma,
     }
 
     for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-        int base = map_4x4[i8x8*4];
         if (!t_8x8_flag || !sh->pps->cabac_flag) {
             for (int i4x4 = 0; i4x4 < 4; i4x4++) {
                 int blkIdx = map_4x4[i8x8*4+i4x4];
@@ -53,7 +52,9 @@ void CAFUNC(read_residual_luma,
                                 startIdx, endIdx, 16, true, sh, ctx);
                     }
                 } else {
-                    ctx->total_coeffs[mb->mbAddr][blkIdx] = 0;
+                    #if !CABAC
+                        ctx->total_coeffs[mb->mbAddr][blkIdx] = 0;
+                    #endif
                     if (IS_INTRA16x16(type)) {
                         memset(mb->residuals.luma_16x16_AC[blkIdx], 0, 15 * sizeof(int16_t));
                     } else {
@@ -67,14 +68,13 @@ void CAFUNC(read_residual_luma,
                     }
                 }
             }
+            #if !CABAC
+                /* the 4 blocks are only one for the deblocking filter */
+                if (t_8x8_flag && (mb->meta->coded_blocks & CODED_LUMA_8X8(i8x8))) mb->meta->coded_blocks |= CODED_LUMA_8X8(i8x8);
+            #endif
         } else if (cbp_luma & (1 << i8x8)) {
             CACALL(residual_block, mb, i8x8, 0, LUMA_LEVEL_8x8, mb->residuals.luma_8x8_coeffs[i8x8],
                     4*startIdx, 4*endIdx+3, 64, true, sh, ctx);
-        } else {
-            ctx->total_coeffs[mb->mbAddr][base] = 0;
-            ctx->total_coeffs[mb->mbAddr][base+1] = 0;
-            ctx->total_coeffs[mb->mbAddr][base+4] = 0;
-            ctx->total_coeffs[mb->mbAddr][base+5] = 0;
         }
     }
 }
@@ -112,7 +112,9 @@ void CAFUNC(read_residual,
                         CACALL(residual_block, mb, i4x4, iCbCr, CHROMA_AC_LEVEL, mb->residuals.chroma_AC[iCbCr][i8x8*4 + i4x4],
                                 _max(0, startIdx-1), endIdx-1, 15, false, sh, ctx);
                     } else {
-                        ctx->total_coeffs[mb->mbAddr][16 + iCbCr*4 + i4x4] = 0;
+                        #if !CABAC
+                            ctx->total_coeffs[mb->mbAddr][16 + iCbCr*4 + i4x4] = 0;
+                        #endif
                         memset(mb->residuals.chroma_AC[iCbCr][i4x4], 0, 15 * sizeof(int16_t));
                     }
                 }
@@ -136,8 +138,8 @@ int CAFUNC(read_I_mb_type,
         int8_t ctxIdxIncI[7]  = {0, 0, 3, 4, 5, 6, 7};
         int8_t ctxIdxIncPB[7] = {0, 0, 1, 2, 2, 3, 3};
         if (ctxIdx == 3) { // I slice, needs computed ctxIdxInc for first bin
-            ctxIdxIncI[0] = (mb->has_mb_a && !IS_INTRANxN(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_a_off])) +
-                        (mb->has_mb_b && !IS_INTRANxN(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_b_off]));
+            ctxIdxIncI[0] = (mb->has_mb_a && !IS_INTRANxN(mb->left->mb_type)) +
+                            (mb->has_mb_b && !IS_INTRANxN(mb->top->mb_type));
         }
         int8_t *ctxIdxInc = ctxIdx == 3 ? ctxIdxIncI : ctxIdxIncPB;
 
@@ -218,11 +220,8 @@ int CAFUNC(read_B_mb_type,
         };
         int mb_type = 0, str = 0;
 
-        MacroblockMetadata metaA = mb->has_mb_a ? ctx->mb_metadata[mb->mbAddr - 1] : (MacroblockMetadata) {0};
-        MacroblockMetadata metaB = mb->has_mb_b ? ctx->mb_metadata[mb->mbAddr + mb->mb_b_off] : (MacroblockMetadata) {0};
-
-        int inc = (mb->has_mb_a && !IS_SKIP(metaA.mb_type) && !IS_DIRECT(metaA.mb_type)) +
-                  (mb->has_mb_b && !IS_SKIP(metaB.mb_type) && !IS_DIRECT(metaB.mb_type));
+        int inc = (mb->has_mb_a && !(mb->left->mb_type & (MB_TYPE_SKIP | MB_TYPE_DIRECT))) +
+                  (mb->has_mb_b && !(mb->top->mb_type  & (MB_TYPE_SKIP | MB_TYPE_DIRECT)));
         if (str += str + cabac_get_bit(ctx, 27 + inc), str == 0) {
             mb_type = 0; // B_Direct_16x16
         } else {
@@ -315,31 +314,10 @@ int CAFUNC(read_B_sub_mb_type,
 }
 
 int CAFUNC(read_ref_idx,
-    Macroblock *mb, int list, int pos4x4, int num_ref_active_minus1, SliceHeader *sh, const Undo264Context *ctx) {
+    Macroblock *mb, int list, int blk8x8, int num_ref_active_minus1, const Undo264Context *ctx) {
 
     #if CABAC
         int ref_idx = 0;
-        long str = 0;
-        int8_t ctxIdxInc[16] = {0, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5};
-
-        Neighbors n = derive_neighbors_4x4(mb, pos4x4, ctx);
-
-        bool condTermA = true, condTermB = true;
-        bool refIdxZeroA = false, refIdxZeroB = false;
-        bool predModeEqualA = false, predModeEqualB = false;
-        int aType = MB_TYPE_SKIP, bType = MB_TYPE_SKIP;
-        if (n.a.av) {
-            aType = ctx->mb_metadata[mb->mbAddr + n.a.mb_off].mb_type;
-            int refIdxA = ctx->curr_pic->refs[mb->mbAddr + n.a.mb_off].idx[list][blk_8x8_of(n.a.idx)];
-            refIdxZeroA = refIdxA <= 0;
-            predModeEqualA = refIdxA >= 0;
-        }
-        if (n.b.av) {
-            bType = ctx->mb_metadata[mb->mbAddr + n.b.mb_off].mb_type;
-            int refIdxB = ctx->curr_pic->refs[mb->mbAddr + n.b.mb_off].idx[list][blk_8x8_of(n.b.idx)];
-            refIdxZeroB = refIdxB <= 0;
-            predModeEqualB = refIdxB >= 0;
-        }
 
         /* historical note
          * These two lines were the last bug fixes. when I wrote them down, I prayed to the h264 gods,
@@ -357,21 +335,19 @@ int CAFUNC(read_ref_idx,
          *
          * mathis
          */
-        bool direct8x8subPart_A = (IS_B_SLICE(sh->slice_type) && IS_8x8(aType) && ctx->mb_metadata[mb->mbAddr + n.a.mb_off].sub_mb_type[map_4x4[n.a.idx] / 4] == 0);
-        bool direct8x8subPart_B = (IS_B_SLICE(sh->slice_type) && IS_8x8(bType) && ctx->mb_metadata[mb->mbAddr + n.b.mb_off].sub_mb_type[map_4x4[n.b.idx] / 4] == 0);
+        // (the bits of ref_gt0 are only set by a ref_idx that was sent, so Direct partitions do not have them)
+        int shift = 4*list + blk8x8;
+        int a = blk8x8 & 1  ? mb->meta->ref_gt0 >> (shift - 1) : mb->left->ref_gt0 >> (shift + 1);
+        int b = blk8x8 >> 1 ? mb->meta->ref_gt0 >> (shift - 2) : mb->top->ref_gt0  >> (shift + 2);
 
-        condTermA = n.a.av && !IS_SKIP(aType) && !IS_DIRECT(aType) && !IS_INTRA(aType) && !direct8x8subPart_A && predModeEqualA && !refIdxZeroA;
-        condTermB = n.b.av && !IS_SKIP(bType) && !IS_DIRECT(bType) && !IS_INTRA(bType) && !direct8x8subPart_B && predModeEqualB && !refIdxZeroB;
-
-        ctxIdxInc[0] = condTermA + 2*condTermB;
-
-        while (str += str + cabac_get_bit(ctx, 54 + ctxIdxInc[ref_idx]),
-               str & 1) {
+        int inc = (a & 1) + 2*(b & 1);
+        while (cabac_get_bit(ctx, 54 + inc)) {
             ref_idx++;
             if (ref_idx > num_ref_active_minus1) break; // the bins could go on
+            inc = ref_idx == 1 ? 4 : 5;
         }
     #else
-        dontuse(mb) dontuse(list) dontuse(pos4x4) dontuse(sh)
+        dontuse(list) dontuse(blk8x8)
         uint32_t ref_idx = read_te(ctx->br, num_ref_active_minus1);
     #endif
 
@@ -380,69 +356,67 @@ int CAFUNC(read_ref_idx,
     return (int)ref_idx;
 }
 
-int CAFUNC(read_mvd,
-    Macroblock *mb, int list, int xy, int pos4x4, const Undo264Context *ctx) {
+#if CABAC
+/* one component of a vector difference. ctxIdx: 40 for x, 47 for y. sum: of the absolute values of the left and top ones */
+static int read_mvd_component(int ctxIdx, int sum, int mbAddr, const Undo264Context *ctx) {
+    if (!cabac_get_bit(ctx, ctxIdx + (sum > 2) + (sum > 32))) return 0;
+
+    int mvd = 1;
+    int inc = 3;
+    while (mvd < 9 && cabac_get_bit(ctx, ctxIdx + inc)) {
+        mvd++;
+        if (inc < 6) inc++;
+    }
+
+    if (mvd == 9) { // the rest is an Exp-Golomb code
+        int k = 3;
+        while (cabac_get_bit_bypass(ctx)) {
+            DEC_CHECK(ctx, k < 16, UNDO264_ERR_BITSTREAM, "mvd out of range (mbAddr %d)", mbAddr);
+            mvd += 1 << k;
+            k++;
+        }
+        while (k--) mvd += cabac_get_bit_bypass(ctx) << k;
+    }
+    return cabac_get_bit_bypass(ctx) ? -mvd : mvd;
+}
+
+static always_inline void load_mvd_grid(Macroblock *mb, int num_lists, const Undo264Context *ctx) {
+    for (int list = 0; list < num_lists; list++) {
+        uint8_t (*grid)[2] = mb->mvd_grid[list];
+        memset(grid, 0, sizeof(mb->mvd_grid[list]));
+        if (mb->has_mb_b) memcpy(grid[1], ctx->mvd[mb->mbAddr - ctx->mb_width][list][0], 4 * 2);
+        if (mb->has_mb_a) {
+            for (int y = 0; y < 4; y++) memcpy(grid[(y+1) * GRID_STRIDE], ctx->mvd[mb->mbAddr - 1][list][4+y], 2);
+        }
+    }
+}
+static always_inline void save_mvd_grid(const Macroblock *mb, int num_lists, const Undo264Context *ctx) {
+    for (int list = 0; list < num_lists; list++) {
+        const uint8_t (*grid)[2] = (const uint8_t (*)[2])mb->mvd_grid[list];
+        uint8_t (*edges)[2] = ctx->mvd[mb->mbAddr][list];
+        memcpy(edges[0], grid[grid_pos(12)], 4 * 2);
+        for (int y = 0; y < 4; y++) memcpy(edges[4+y], grid[grid_pos(3) + y * GRID_STRIDE], 2);
+    }
+}
+#endif
+
+/* vector difference of the block of w x h 4x4 blocks that starts at blk4x4 */
+static always_inline void CAFUNC(read_mvd,
+    Macroblock *mb, int list, int blk4x4, int w, int h, int16_t mvd[2], const Undo264Context *ctx) {
 
     #if CABAC
-        int8_t ctxIdxInc[9] = {0, 3, 4, 5, 6, 6, 6, 6, 6};
-        int mvd = 0;
-        long str = 0;
-
-
-        Neighbors n = derive_neighbors_4x4(mb, pos4x4, ctx);
-
-        bool predModeEqualA = n.a.av && ctx->curr_pic->refs[mb->mbAddr + n.a.mb_off].idx[list][blk_8x8_of(n.a.idx)] >= 0;
-        bool predModeEqualB = n.b.av && ctx->curr_pic->refs[mb->mbAddr + n.b.mb_off].idx[list][blk_8x8_of(n.b.idx)] >= 0;
-
-        MacroblockMetadata metaA = n.a.av ? ctx->mb_metadata[mb->mbAddr + n.a.mb_off] : (MacroblockMetadata) {0};
-        MacroblockMetadata metaB = n.b.av ? ctx->mb_metadata[mb->mbAddr + n.b.mb_off] : (MacroblockMetadata) {0};
-
-        int absMvdCompA = (n.a.av && !IS_SKIP(metaA.mb_type) && !IS_INTRA(metaA.mb_type) && predModeEqualA)
-                          * (_abs(metaA.mvd[list][n.a.idx][xy]));
-        int absMvdCompB = (n.b.av && !IS_SKIP(metaB.mb_type) && !IS_INTRA(metaB.mb_type) && predModeEqualB)
-                          * (_abs(metaB.mvd[list][n.b.idx][xy]));
-
-        int inc = 0;
-        inc += 2 * (absMvdCompA + absMvdCompB > 32);
-        inc += (inc == 0) * (absMvdCompA + absMvdCompB >= 3);
-        ctxIdxInc[0] = inc;
-        int ctxIdx = 40 + xy*7; // 40 for x, 47 for y
-        while (str += str + cabac_get_bit(ctx, ctxIdx + ctxIdxInc[mvd]),
-               (str & 1) && str != 0x1FF) {
-            mvd++;
+        uint8_t (*grid)[2] = &mb->mvd_grid[list][grid_pos(blk4x4)];
+        for (int xy = 0; xy < 2; xy++) {
+            mvd[xy] = read_mvd_component(40 + 7*xy, grid[-1][xy] + grid[-GRID_STRIDE][xy], mb->mbAddr, ctx);
         }
-        if (str == 0x1FF) mvd = 9;
-
-
-        if (mvd == 9) {
-            int k = 3;
-            int bin;
-            int symbol = 0, bin_symbol = 0;
-            do {
-                bin = cabac_get_bit_bypass(ctx);
-                if (bin == 1) {
-                    DEC_CHECK(ctx, k < 16, UNDO264_ERR_BITSTREAM, "mvd out of range (mbAddr %d)", mb->mbAddr);
-                    symbol += 1 << k;
-                    k++;
-                }
-            } while (bin != 0);
-            while (k--) {
-                if (cabac_get_bit_bypass(ctx) == 1) {
-                    bin_symbol |= 1 << k;
-                }
-            }
-            mvd += symbol + bin_symbol;
+        uint8_t abs_mvd[2] = {_min(_abs(mvd[0]), 255), _min(_abs(mvd[1]), 255)};
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) memcpy(grid[y * GRID_STRIDE + x], abs_mvd, 2);
         }
-        if (mvd != 0) {
-            int signBit = cabac_get_bit_bypass(ctx);
-            mvd *= (1 - 2*signBit);
-        }
-
-        return mvd;
-
     #else
-        dontuse(mb) dontuse(list) dontuse(xy) dontuse(pos4x4)
-        return read_se(ctx->br);
+        dontuse(mb) dontuse(list) dontuse(blk4x4) dontuse(w) dontuse(h)
+        mvd[0] = read_se(ctx->br);
+        mvd[1] = read_se(ctx->br);
     #endif
 }
 
@@ -451,21 +425,11 @@ int CAFUNC(read_intra_chroma_pred_mode,
     Macroblock *mb, const Undo264Context *ctx) {
 
     #if CABAC
-        // maxBinIdxCtx=1 ctxIdxOffset=64
-        int intra_chroma_pred_mode = 0;
-        long str = 0;
-        int inc = (mb->has_mb_a && !IS_INTER(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_a_off]) &&
-                    !IS_PCM(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_a_off]) && ctx->mb_metadata[mb->mbAddr + mb->mb_a_off].intra_chroma_pred_mode != 0) +
-                  (mb->has_mb_b && !IS_INTER(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_b_off]) &&
-                    !IS_PCM(ctx->curr_pic->mb_types[mb->mbAddr + mb->mb_b_off]) && ctx->mb_metadata[mb->mbAddr + mb->mb_b_off].intra_chroma_pred_mode != 0);
-        int8_t incs[3] = {3, 3, 3};
-        incs[0] = inc;
-        while (str += str + cabac_get_bit(ctx, 64 + incs[intra_chroma_pred_mode]),
-               (str & 1) && str != 7) {
-            intra_chroma_pred_mode++;
-        }
-        if (str == 7) intra_chroma_pred_mode = 3;
-        return intra_chroma_pred_mode;
+        // maxBinIdxCtx=1 ctxIdxOffset=64. The mode is 0 for the neighbours that are not intra, or PCM
+        int inc = (mb->left->intra_chroma_pred_mode != 0) + (mb->top->intra_chroma_pred_mode != 0);
+        if (!cabac_get_bit(ctx, 64 + inc)) return 0;
+        if (!cabac_get_bit(ctx, 64 + 3))   return 1;
+        return 2 + cabac_get_bit(ctx, 64 + 3);
     #else
         dontuse(mb)
         return read_ue(ctx->br);
@@ -475,54 +439,24 @@ int CAFUNC(read_intra_chroma_pred_mode,
 int CAFUNC(read_coded_block_pattern,
     Macroblock *mb, SliceHeader *sh, const Undo264Context *ctx) {
     #if CABAC
-        // prefix : maxBinIdxCtx=3 ctxIdxOffset=73
+        // prefix : maxBinIdxCtx=3 ctxIdxOffset=73. A bit that is not set in a neighbour increases the context
         // suffix : maxBinIdxCtx=1 ctxIdxOffset=77
-        int cbp_luma = 0, inc = 0;
-        MacroblockMetadata metaA = mb->has_mb_a ? ctx->mb_metadata[mb->mbAddr - 1] :(MacroblockMetadata) {0};
-        MacroblockMetadata metaB = mb->has_mb_b ? ctx->mb_metadata[mb->mbAddr + mb->mb_b_off] : (MacroblockMetadata) {0};
+        const int left = ~mb->left->cbp_luma;
+        const int top  = ~mb->top->cbp_luma;
 
-        inc = (mb->has_mb_a && !IS_PCM(metaA.mb_type) && (IS_SKIP(metaA.mb_type) || ((metaA.cbp_luma >> 1 & 1) == 0)))
-                + 2 * (mb->has_mb_b && !IS_PCM(metaB.mb_type) && (IS_SKIP(metaB.mb_type) || ((metaB.cbp_luma >> 2 & 1) == 0)));
-        cbp_luma += cabac_get_bit(ctx, 73 + inc) << 0; // blkIdx = 0
+        int cbp = cabac_get_bit(ctx, 73 + (left >> 1 & 1) + 2*(top  >> 2 & 1));
+        cbp |= cabac_get_bit(ctx, 73 + (~cbp & 1)         + 2*(top  >> 3 & 1)) << 1;
+        cbp |= cabac_get_bit(ctx, 73 + (left >> 3 & 1)    + 2*(~cbp & 1))      << 2;
+        cbp |= cabac_get_bit(ctx, 73 + (~cbp >> 2 & 1)    + 2*(~cbp >> 1 & 1)) << 3;
 
-        inc = ((cbp_luma >> 0 & 1) == 0)
-                + 2 * (mb->has_mb_b && !IS_PCM(metaB.mb_type) && (IS_SKIP(metaB.mb_type) || ((metaB.cbp_luma >> 3 & 1) == 0)));
-        cbp_luma += cabac_get_bit(ctx, 73 + inc) << 1; // blkIdx = 1
-
-        inc = (mb->has_mb_a && !IS_PCM(metaA.mb_type) && (IS_SKIP(metaA.cbp_luma) || ((metaA.cbp_luma >> 3 & 1) == 0)))
-                + 2 * ((cbp_luma >> 0 & 1) == 0);
-        cbp_luma += cabac_get_bit(ctx, 73 + inc) << 2; // blkIdx = 2
-
-        inc = ((cbp_luma >> 2 & 1) == 0) + 2*((cbp_luma >> 1 & 1) == 0);
-        cbp_luma += cabac_get_bit(ctx, 73 + inc) << 3; // blkIdx = 3
-
-        int cbp_chroma = 0;
-        long str = 0;
-        int8_t ctxIdxInc[2];
         if (sh->sps->chroma_format_idc != 0) {
-            inc = ((mb->has_mb_a && IS_PCM(metaA.mb_type)) ||
-                  ((mb->has_mb_a && !IS_SKIP(metaA.mb_type) &&
-                    metaA.cbp_chroma != 0)))
-                 + 2 * ((mb->has_mb_b && IS_PCM(metaB.mb_type)) ||
-                       ((mb->has_mb_b && !IS_SKIP(metaB.mb_type)) &&
-                        metaB.cbp_chroma != 0));
-            ctxIdxInc[0] = inc;
-            inc = ((mb->has_mb_a && IS_PCM(metaA.mb_type)) ||
-                  ((mb->has_mb_a && !IS_SKIP(metaA.mb_type) &&
-                    metaA.cbp_chroma == 2)))
-                 + 4 + 2 * ((mb->has_mb_b && IS_PCM(metaB.mb_type)) ||
-                       ((mb->has_mb_b && !IS_SKIP(metaB.mb_type)) &&
-                        metaB.cbp_chroma == 2));
-            ctxIdxInc[1] = inc;
-
-            while (str += str + cabac_get_bit(ctx, 77 + ctxIdxInc[cbp_chroma]),
-                   (str & 1) && str != 3) {
-                cbp_chroma++;
-                   }
-            if (str == 3) cbp_chroma = 2;
+            const int a = mb->left->cbp_chroma;
+            const int b = mb->top->cbp_chroma;
+            if (cabac_get_bit(ctx, 77 + (a != 0) + 2*(b != 0))) {
+                cbp |= (1 + cabac_get_bit(ctx, 77 + 4 + (a == 2) + 2*(b == 2))) << 4;
+            }
         }
-
-        return cbp_luma | (cbp_chroma << 4);
+        return cbp;
     #else
         return map_coded_block_pattern(read_ue(ctx->br), sh->sps->chroma_format_idc, IS_INTRA(mb->mb_type));
     #endif
@@ -533,23 +467,17 @@ int CAFUNC(read_mb_qp_delta,
 
     #if CABAC
         // maxBinIdxCtx=2 ctxIdxOffset=60
+        // previous macroblock in decoding order: not available for the first one of a slice, and 0 if it did not send any
+        bool first_in_slice = mb->mbAddr == (int)ctx->current_slice->sh->first_mb;
+        int inc = !first_in_slice && mb->meta[-1].mb_qp_delta != 0;
+
         int val = 0;
-        long str = 0;
-        bool first_in_slice = mb->mbAddr == (int)ctx->current_slice->sh->first_mb; // the previous one is not available then
-        MacroblockMetadata prevMeta = first_in_slice ? (MacroblockMetadata) {0} : ctx->mb_metadata[mb->mbAddr - 1];
-        int inc = !((first_in_slice || IS_SKIP(prevMeta.mb_type)) ||
-                    (IS_PCM(prevMeta.mb_type)) ||
-                    (!IS_INTRA16x16(prevMeta.mb_type) && prevMeta.cbp_chroma == 0 && prevMeta.cbp_luma == 0) ||
-                    (prevMeta.mb_qp_delta == 0));
-        int8_t incs[3] = {0, 2, 3};
-        incs[0] = inc;
-        while (str += str + cabac_get_bit(ctx, 60 + incs[_clip3(0, 2, val)]),
-               str & 1) {
+        while (cabac_get_bit(ctx, 60 + inc)) {
             val++;
             if (val > 52) break; // out of range already, and the bins could go on
+            inc = val == 1 ? 2 : 3;
         }
-        return (-1 +
-            2*(val & 1)) * ((val + 1) / 2);
+        return val & 1 ? (val + 1) >> 1 : -(val >> 1);
     #else
         dontuse(mb)
         return read_se(ctx->br);
@@ -557,293 +485,160 @@ int CAFUNC(read_mb_qp_delta,
 }
 
 
+/* 7.3.5.1, prev_intraNxN_pred_mode_flag and rem_intraNxN_pred_mode */
+static always_inline int CAFUNC(read_intra_mode, int predicted, const Undo264Context *ctx) {
+    #if CABAC
+        if (cabac_get_bit(ctx, 68)) return predicted;
+        int rem = cabac_get_bit(ctx, 69);
+        rem |= cabac_get_bit(ctx, 69) << 1;
+        rem |= cabac_get_bit(ctx, 69) << 2;
+    #else
+        if (read_u(ctx->br, 1)) return predicted;
+        int rem = read_u(ctx->br, 3);
+    #endif
+    return rem + (rem >= predicted);
+}
+
+/* modes of the I4x4 and I8x8 macroblocks (8.3.1.1 and 8.3.2.1) */
+static void CAFUNC(read_intra_modes,
+    Macroblock *mb, SliceHeader *sh, const Undo264Context *ctx) {
+
+    /* -1 for the neighbours that force the prediction to DC, even if the other one has a mode */
+    int8_t grid[GRID_SIZE];
+    const bool constrained = sh->pps->constrained_intra_pred_flag;
+    const bool left_av = mb->has_mb_a && !(constrained && IS_INTER(mb->left->mb_type));
+    const bool top_av  = mb->has_mb_b && !(constrained && IS_INTER(mb->top->mb_type));
+    for (int i = 0; i < 4; i++) {
+        grid[(i+1) * GRID_STRIDE] = left_av ? (int8_t)mb->left->intra_modes_right[i] : -1;
+        grid[1+i]                 = top_av  ? (int8_t)mb->top->intra_modes_bottom[i] : -1;
+    }
+
+    const bool is_4x4 = IS_INTRA4x4(mb->mb_type);
+    for (int i = 0; i < 16; i += is_4x4 ? 1 : 4) {
+        int blk = map_4x4[i];
+        int8_t *cur = &grid[grid_pos(blk)];
+
+        int predicted = _min(cur[-1], cur[-GRID_STRIDE]);
+        int mode = CACALL(read_intra_mode, predicted < 0 ? DC_PRED : predicted, ctx);
+
+        cur[0] = mode;
+        if (is_4x4) {
+            mb->intra_modes[blk] = mode;
+        } else {
+            mb->intra_modes[i >> 2] = mode;
+            cur[1] = cur[GRID_STRIDE] = cur[GRID_STRIDE + 1] = mode;
+        }
+    }
+
+    for (int i = 0; i < 4; i++) {
+        mb->meta->intra_modes_right[i]  = grid[grid_pos(3 + 4*i)];
+        mb->meta->intra_modes_bottom[i] = grid[grid_pos(12 + i)];
+    }
+}
+
+
 /* 7.3.5.1 */
 void CAFUNC(read_mb_pred,
     Macroblock *mb, SliceHeader *sh, const Undo264Context *ctx) {
 
-    Picture *currPic = ctx->curr_pic;
-
-    int mbAddr = mb->mbAddr;
-
-    if (IS_INTRA4x4(mb->mb_type) ||
-        IS_INTRA8x8(mb->mb_type) ||
-        IS_INTRA16x16(mb->mb_type)) {
-
-        if (IS_INTRA4x4(mb->mb_type)) {
-            int intraModeA, intraModeB;
-            for (int i = 0; i < 16; i++) {
-                int blkIdx = map_4x4[i];
-                Neighbors n = derive_neighbors_4x4(mb, blkIdx, ctx);
-                int dcPredModePredictedFlag;
-
-
-                int mb_a_type = n.a.av
-                    ? ctx->mb_metadata[mbAddr + n.a.mb_off].mb_type
-                    : mb->mb_type;
-                int mb_b_type = n.b.av
-                    ? ctx->mb_metadata[mbAddr + n.b.mb_off].mb_type
-                    : mb->mb_type;
-
-                dcPredModePredictedFlag = (!n.a.av || !n.b.av ||
-                    (n.a.av && IS_INTER(mb_a_type) && sh->pps->constrained_intra_pred_flag) ||
-                    (n.b.av && IS_INTER(mb_b_type) && sh->pps->constrained_intra_pred_flag));
-
-                if (dcPredModePredictedFlag || !IS_INTRANxN(mb_a_type)) {
-                    intraModeA = DC_PRED;
-                } else {
-                    intraModeA = IS_INTRA4x4(mb_a_type)
-                        ? ctx->mb_metadata[mb->mbAddr + n.a.mb_off].intra_NxN_pred_mode[n.a.idx]
-                        : ctx->mb_metadata[mb->mbAddr + n.a.mb_off].intra_NxN_pred_mode[map_4x4[n.a.idx] / 4];
-                }
-                if (dcPredModePredictedFlag || !IS_INTRANxN(mb_b_type)) {
-                    intraModeB = DC_PRED;
-                } else {
-                    intraModeB = IS_INTRA4x4(mb_b_type)
-                        ? ctx->mb_metadata[mb->mbAddr + n.b.mb_off].intra_NxN_pred_mode[n.b.idx]
-                        : ctx->mb_metadata[mb->mbAddr + n.b.mb_off].intra_NxN_pred_mode[map_4x4[n.b.idx] / 4];
-                }
-
-                int predIntraMode = _min(intraModeA, intraModeB);
-
-                #if CABAC
-                    int8_t prev_intra4x4_pred_mode_flag = cabac_get_bit(ctx, 68);
-                #else
-                    uint8_t prev_intra4x4_pred_mode_flag = read_u(ctx->br, 1);
-                #endif
-                if (!prev_intra4x4_pred_mode_flag) {
-                    #if CABAC
-                        uint8_t rem_intra4x4_pred_mode = 0;
-                        rem_intra4x4_pred_mode += cabac_get_bit(ctx, 69);
-                        rem_intra4x4_pred_mode += cabac_get_bit(ctx, 69) << 1;
-                        rem_intra4x4_pred_mode += cabac_get_bit(ctx, 69) << 2;
-                    #else
-                        uint8_t rem_intra4x4_pred_mode = read_u(ctx->br, 3);
-                    #endif
-                    ctx->mb_metadata[mbAddr].intra_NxN_pred_mode[blkIdx] = rem_intra4x4_pred_mode < predIntraMode
-                        ? rem_intra4x4_pred_mode
-                        : rem_intra4x4_pred_mode+1;
-                } else {
-                    ctx->mb_metadata[mbAddr].intra_NxN_pred_mode[blkIdx] = predIntraMode;
-                }
-            }
-        }
-        else if (IS_INTRA8x8(mb->mb_type)) {
-            for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-                Neighbors n = derive_neighbors_2x2(mb, i8x8, ctx);
-
-                int aType = n.a.av ? currPic->mb_types[mb->mbAddr + n.a.mb_off] : mb->mb_type;
-                int bType = n.b.av ? currPic->mb_types[mb->mbAddr + n.b.mb_off] : mb->mb_type;
-
-                bool dcModePredicted = (!n.a.av || !n.b.av ||
-                    (n.a.av && IS_INTER(currPic->mb_types[mb->mbAddr + n.a.mb_off]) && sh->pps->constrained_intra_pred_flag) ||
-                    (n.b.av && IS_INTER(currPic->mb_types[mb->mbAddr + n.b.mb_off]) && sh->pps->constrained_intra_pred_flag));
-
-                int intraModeA, intraModeB;
-
-                if (dcModePredicted || !IS_INTRANxN(aType)) {
-                    intraModeA = DC_PRED;
-                } else {
-                    intraModeA = IS_INTRA8x8(aType)
-                        ? ctx->mb_metadata[mb->mbAddr + n.a.mb_off].intra_NxN_pred_mode[n.a.idx]
-                        : ctx->mb_metadata[mb->mbAddr + n.a.mb_off].intra_NxN_pred_mode[map_4x4[n.a.idx * 4 + 1]];
-                }
-                if (dcModePredicted || !IS_INTRANxN(bType)) {
-                    intraModeB = DC_PRED;
-                } else {
-                    intraModeB = IS_INTRA8x8(bType)
-                        ? ctx->mb_metadata[mb->mbAddr + n.b.mb_off].intra_NxN_pred_mode[n.b.idx]
-                        : ctx->mb_metadata[mb->mbAddr + n.b.mb_off].intra_NxN_pred_mode[map_4x4[n.b.idx * 4 + 2]];
-                }
-
-                int predMode = _min(intraModeA, intraModeB);
-
-
-                #if CABAC
-                    int8_t prev_intra8x8_pred_mode_flag = cabac_get_bit(ctx, 68);
-                #else
-                    uint8_t prev_intra8x8_pred_mode_flag = read_u(ctx->br, 1);
-                #endif
-                if (!prev_intra8x8_pred_mode_flag) {
-                    #if CABAC
-                        uint8_t rem_intra8x8_pred_mode = 0;
-                        rem_intra8x8_pred_mode += cabac_get_bit(ctx, 69);
-                        rem_intra8x8_pred_mode += cabac_get_bit(ctx, 69) << 1;
-                        rem_intra8x8_pred_mode += cabac_get_bit(ctx, 69) << 2;
-                    #else
-                        uint8_t rem_intra8x8_pred_mode = read_u(ctx->br, 3);
-                    #endif
-                    ctx->mb_metadata[mbAddr].intra_NxN_pred_mode[i8x8] = rem_intra8x8_pred_mode < predMode
-                        ? rem_intra8x8_pred_mode
-                        : rem_intra8x8_pred_mode + 1;
-                } else {
-                    ctx->mb_metadata[mbAddr].intra_NxN_pred_mode[i8x8] = predMode;
-                }
-            }
-        } else if (IS_INTRA16x16(mb->mb_type)) {
-            ctx->mb_metadata[mbAddr].intra_16x16_pred_mode = mb->u.i.mb_info.pred_mode;
-        }
+    if (IS_INTRA(mb->mb_type)) {
+        if (IS_INTRANxN(mb->mb_type)) CACALL(read_intra_modes, mb, sh, ctx);
 
         if (sh->sps->chroma_format_idc == 1 || sh->sps->chroma_format_idc == 2) {
             int pred_mode = CACALL(read_intra_chroma_pred_mode, mb, ctx);
             DEC_CHECK(ctx, pred_mode >= 0 && pred_mode <= 3, UNDO264_ERR_BITSTREAM,
-                "intra_chroma_pred_mode out of range (0-3): %d (mbAddr %d)", pred_mode, mbAddr);
-            ctx->mb_metadata[mbAddr].intra_chroma_pred_mode = pred_mode;
+                "intra_chroma_pred_mode out of range (0-3): %d (mbAddr %d)", pred_mode, mb->mbAddr);
+            mb->meta->intra_chroma_pred_mode = pred_mode;
         }
     } else if (!IS_DIRECT(mb->mb_type)) {
-        int type = mb->u.pb.mb_info.type;
-        int w = mb->u.pb.mb_info.mb_part_width;
-        int h = mb->u.pb.mb_info.mb_part_height;
+        const int type      = mb->u.pb.mb_info.type;
+        const int num_parts = mb->u.pb.mb_info.part_count;
+        const int w = mb->u.pb.mb_info.mb_part_width  >> 2;
+        const int h = mb->u.pb.mb_info.mb_part_height >> 2;
+        const int num_lists = IS_B_SLICE(sh->slice_type) ? 2 : 1;
+        const int max_ref[2] = {(int)sh->num_ref_idx_l0_active_minus1, (int)sh->num_ref_idx_l1_active_minus1};
 
-        for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
-            int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
-            if (sh->num_ref_idx_l0_active_minus1 > 0 &&
-                ((part == 0 && (type & MB_TYPE_P0L0)) ||
-                 (part == 1 && (type & MB_TYPE_P1L0)))) {
-                int ref_idx = CACALL(read_ref_idx, mb, L0, pos4x4, sh->num_ref_idx_l0_active_minus1, sh, ctx);
-                mb->u.pb.ref_idx[L0][part] = ref_idx;
-                for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
-                    int blkIdx = (w == 16) * (part * 8 + blk) +
-                                 (w ==  8) * (part * 2 + blk + 2*(blk/2));
-                    ctx->curr_pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(blkIdx)] = ref_idx;
-                }
+        /* 8x8 blocks of the first partition, and what to shift them by for the second one */
+        const unsigned blocks  = h == 2 ? 0x3 : w == 2 ? 0x5 : 0xF;
+        const int      part_8x8 = h == 2 ? 2 : 1;
+
+        for (int list = 0; list < num_lists; list++) {
+            if (max_ref[list] == 0) continue;
+            for (int part = 0; part < num_parts; part++) {
+                if (!(type & (MB_TYPE_P0L0 << (2*list + part)))) continue;
+                int ref_idx = CACALL(read_ref_idx, mb, list, part * part_8x8, max_ref[list], ctx);
+                mb->u.pb.ref_idx[list][part] = ref_idx;
+                if (ref_idx > 0) mb->meta->ref_gt0 |= blocks << (part * part_8x8) << 4*list;
             }
         }
-        for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
-            int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
-            if (sh->num_ref_idx_l1_active_minus1 > 0 &&
-                ((part == 0 && (type & MB_TYPE_P0L1)) ||
-                 (part == 1 && (type & MB_TYPE_P1L1)))) {
-                int ref_idx = CACALL(read_ref_idx, mb, L1, pos4x4, sh->num_ref_idx_l1_active_minus1, sh, ctx);
-                mb->u.pb.ref_idx[L1][part] = ref_idx;
-                for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
-                    int blkIdx = (w == 16) * (part * 8 + blk) +
-                                 (w ==  8) * (part * 2 + blk + 2*(blk/2));
-                    ctx->curr_pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(blkIdx)] = ref_idx;
-                }
+
+        #if CABAC
+            load_mvd_grid(mb, num_lists, ctx);
+        #endif
+        for (int list = 0; list < num_lists; list++) {
+            for (int part = 0; part < num_parts; part++) {
+                if (!(type & (MB_TYPE_P0L0 << (2*list + part)))) continue;
+                CACALL(read_mvd, mb, list, part * (h == 2 ? 8 : 2), w, h, mb->u.pb.mvd[list][part][0], ctx);
             }
         }
-        for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
-            int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
-            if ((part == 0 && (type & MB_TYPE_P0L0)) ||
-                (part == 1 && (type & MB_TYPE_P1L0))) {
-                for (int xy = 0; xy < 2; xy++) {
-                    int mvd = CACALL(read_mvd, mb, L0, xy, pos4x4, ctx);
-                    mb->u.pb.mvd[L0][part][0][xy] = mvd;
-                    for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
-                        int blkIdx = (w == 16) * (part * 8 + blk) +
-                                     (w ==  8) * (part * 2 + blk + 2*(blk/2));
-                        ctx->mb_metadata[mb->mbAddr].mvd[L0][blkIdx][xy] = mvd;
-                    }
-                }
-            }
-        }
-        for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
-            int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
-            if ((part == 0 && (type & MB_TYPE_P0L1)) ||
-                (part == 1 && (type & MB_TYPE_P1L1))) {
-                for (int xy = 0; xy < 2; xy++) {
-                    int mvd =  CACALL(read_mvd, mb, L1, xy, pos4x4, ctx);
-                    mb->u.pb.mvd[L1][part][0][xy] = mvd;
-                    for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
-                        int blkIdx = (w == 16) * (part * 8 + blk) +
-                                     (w ==  8) * (part * 2 + blk + 2*(blk/2));
-                        ctx->mb_metadata[mb->mbAddr].mvd[L1][blkIdx][xy] = mvd;
-                    }
-                }
-            }
-        }
+        #if CABAC
+            save_mvd_grid(mb, num_lists, ctx);
+        #endif
     }
 }
+_Static_assert(MB_TYPE_P1L0 == MB_TYPE_P0L0 << 1 && MB_TYPE_P0L1 == MB_TYPE_P0L0 << 2 && MB_TYPE_P1L1 == MB_TYPE_P0L0 << 3,
+    "order of the flags of the partitions");
 
 
 void CAFUNC(read_sub_mb_pred,
     Macroblock *mb, SliceHeader *sh, const Undo264Context *ctx) {
 
+    const bool p_slice  = IS_P_SLICE(sh->slice_type);
+    const int num_lists = p_slice ? 1 : 2;
+    const int max_ref[2] = {(int)sh->num_ref_idx_l0_active_minus1, (int)sh->num_ref_idx_l1_active_minus1};
+
     for (int part = 0; part < 4; part++) {
-        int sub_mb_type = IS_P_SLICE(sh->slice_type)
+        int sub_mb_type = p_slice
             ? CACALL(read_P_sub_mb_type, ctx)
             : CACALL(read_B_sub_mb_type, ctx);
-        DEC_CHECK(ctx, sub_mb_type >= 0 && sub_mb_type <= (IS_P_SLICE(sh->slice_type) ? 3 : 12), UNDO264_ERR_BITSTREAM,
+        DEC_CHECK(ctx, sub_mb_type >= 0 && sub_mb_type <= (p_slice ? 3 : 12), UNDO264_ERR_BITSTREAM,
             "sub_mb_type out of range: %d (mbAddr %d)", sub_mb_type, mb->mbAddr);
-        mb->u.pb.sub_mb_info[part] = IS_P_SLICE(sh->slice_type)
+        mb->u.pb.sub_mb_info[part] = p_slice
             ? p_sub_mb_type_info[sub_mb_type]
             : b_sub_mb_type_info[sub_mb_type];
-        ctx->mb_metadata[mb->mbAddr].sub_mb_type[part] = sub_mb_type;
     }
-    for (int part = 0; part < 4; part++) {
-        int pos4x4 = map_4x4[part * 4];
-        if (sh->num_ref_idx_l0_active_minus1 > 0 && !(mb->mb_type & MB_TYPE_REF0) &&
-            !(mb->u.pb.sub_mb_info[part].type & SUB_MB_TYPE_DIRECT && IS_B_SLICE(sh->slice_type)) &&
-            (mb->u.pb.sub_mb_info[part].type & MB_TYPE_P0L0)) {
-            int ref_idx = CACALL(read_ref_idx, mb, L0, pos4x4, sh->num_ref_idx_l0_active_minus1, sh, ctx);
-            mb->u.pb.ref_idx[L0][part] = ref_idx;
-            for (int blk = 0; blk < 4; blk++) {
-                int blkIdx = pos4x4 + blk + 2*(blk/2);
-                ctx->curr_pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(blkIdx)] = ref_idx;
+
+    for (int list = 0; list < num_lists; list++) {
+        if (max_ref[list] == 0 || (mb->mb_type & MB_TYPE_REF0)) continue;
+        for (int part = 0; part < 4; part++) {
+            int type = mb->u.pb.sub_mb_info[part].type;
+            if (IS_SUB_DIRECT(type) || !(type & (list == L0 ? MB_TYPE_P0L0 : MB_TYPE_P0L1))) continue;
+            int ref_idx = CACALL(read_ref_idx, mb, list, part, max_ref[list], ctx);
+            mb->u.pb.ref_idx[list][part] = ref_idx;
+            if (ref_idx > 0) mb->meta->ref_gt0 |= 1 << (4*list + part);
+        }
+    }
+
+    #if CABAC
+        load_mvd_grid(mb, num_lists, ctx);
+    #endif
+    for (int list = 0; list < num_lists; list++) {
+        for (int part = 0; part < 4; part++) {
+            const PB_MbInfo *info = &mb->u.pb.sub_mb_info[part];
+            if (IS_SUB_DIRECT(info->type) || !(info->type & (list == L0 ? MB_TYPE_P0L0 : MB_TYPE_P0L1))) continue;
+
+            const int w = info->mb_part_width  >> 2;
+            const int h = info->mb_part_height >> 2;
+            for (int sub = 0; sub < info->part_count; sub++) {
+                // two partitions are either side by side or on top of each other
+                int offset = info->part_count == 4 ? (sub & 1) + (sub >> 1) * 4 : sub * (h == 1 ? 4 : 1);
+                CACALL(read_mvd, mb, list, map_4x4[part * 4] + offset, w, h, mb->u.pb.mvd[list][part][sub], ctx);
             }
         }
     }
-    for (int part = 0; part < 4; part++) {
-        int pos4x4 = map_4x4[part * 4];
-        if (sh->num_ref_idx_l1_active_minus1 > 0 && !(mb->mb_type & MB_TYPE_REF0) &&
-            !(mb->u.pb.sub_mb_info[part].type & SUB_MB_TYPE_DIRECT && IS_B_SLICE(sh->slice_type)) &&
-            (mb->u.pb.sub_mb_info[part].type & MB_TYPE_P0L1)) {
-            int ref_idx = CACALL(read_ref_idx, mb, L1, pos4x4, sh->num_ref_idx_l1_active_minus1, sh, ctx);
-            mb->u.pb.ref_idx[L1][part] = ref_idx;
-            for (int blk = 0; blk < 4; blk++) {
-                int blkIdx = pos4x4 + blk + 2*(blk/2);
-                ctx->curr_pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(blkIdx)] = ref_idx;
-            }
-        }
-    }
-    for (int part = 0; part < 4; part++) {
-        int w = mb->u.pb.sub_mb_info[part].mb_part_width;
-        int h = mb->u.pb.sub_mb_info[part].mb_part_height;
-        int pos4x4 = map_4x4[part * 4];
-        if (!(mb->u.pb.sub_mb_info[part].type & SUB_MB_TYPE_DIRECT && IS_B_SLICE(sh->slice_type)) &&
-            (mb->u.pb.sub_mb_info[part].type & MB_TYPE_P0L0)) {
-            for (int subPart = 0; subPart < mb->u.pb.sub_mb_info[part].part_count; subPart++) {
-                int subPos4x4 = pos4x4 + (w == 8 && h == 4) * (subPart*4) +
-                                         (w == 4 && h == 8) * (subPart) +
-                                         (w == 4 && h == 4) * (subPart%2 + (subPart/2)*4);
-                for (int xy = 0; xy < 2; xy++) {
-                    int mvd = CACALL(read_mvd, mb, L0, xy, subPos4x4, ctx);
-                    mb->u.pb.mvd[L0][part][subPart][xy] = mvd;
-                    for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
-                        int blkIdx = (w == 8 && h == 8) * map_4x4[map_4x4[pos4x4] + blk] +
-                                     (w == 8 && h == 4) * (pos4x4 + blk + subPart*4) +
-                                     (w == 4 && h == 8) * (pos4x4 + (blk%2)*4 + subPart) +
-                                     (w == 4 && h == 4) * (pos4x4 + subPart + 2*(subPart/2));
-                        ctx->mb_metadata[mb->mbAddr].mvd[L0][blkIdx][xy] = mvd;
-                    }
-                }
-            }
-        }
-    }
-    for (int part = 0; part < 4; part++) {
-        int w = mb->u.pb.sub_mb_info[part].mb_part_width;
-        int h = mb->u.pb.sub_mb_info[part].mb_part_height;
-        int pos4x4 = map_4x4[part * 4];
-        if (!(mb->u.pb.sub_mb_info[part].type & SUB_MB_TYPE_DIRECT && IS_B_SLICE(sh->slice_type)) &&
-            (mb->u.pb.sub_mb_info[part].type & MB_TYPE_P0L1)) {
-            for (int subPart = 0; subPart < mb->u.pb.sub_mb_info[part].part_count; subPart++) {
-                int subPos4x4 = pos4x4 + (w == 8 && h == 4) * (subPart*4) +
-                                         (w == 4 && h == 8) * (subPart) +
-                                         (w == 4 && h == 4) * (subPart%2 + (subPart/2)*4);
-                for (int xy = 0; xy < 2; xy++) {
-                    int mvd = CACALL(read_mvd, mb, L1, xy, subPos4x4, ctx);
-                    mb->u.pb.mvd[L1][part][subPart][xy] = mvd;
-                    for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
-                        int blkIdx = (w == 8 && h == 8) * map_4x4[map_4x4[pos4x4] + blk] +
-                                     (w == 8 && h == 4) * (pos4x4 + blk + subPart*4) +
-                                     (w == 4 && h == 8) * (pos4x4 + (blk%2)*4 + subPart) +
-                                     (w == 4 && h == 4) * (pos4x4 + subPart + 2*(subPart/2));
-                        ctx->mb_metadata[mb->mbAddr].mvd[L1][blkIdx][xy] = mvd;
-                    }
-                }
-            }
-        }
-    }
+    #if CABAC
+        save_mvd_grid(mb, num_lists, ctx);
+    #endif
 }
 
 
@@ -853,6 +648,20 @@ void CAFUNC(read_sub_mb_pred,
 
 
 
+
+/* values that hold for a macroblock which does not send any of them. mb_skip_flag is not changed, nor are the QP */
+static always_inline void CAFUNC(reset_metadata, MacroblockMetadata *meta, int mb_type) {
+    meta->mb_type      = mb_type;
+    meta->coded_blocks = 0;
+    meta->t_8x8_flag   = 0;
+    meta->cbp_luma     = 0;
+    meta->cbp_chroma   = 0;
+    meta->mb_qp_delta  = 0;
+    meta->ref_gt0      = 0;
+    meta->intra_chroma_pred_mode = 0;
+    memset(meta->intra_modes_right,  DC_PRED, sizeof(meta->intra_modes_right));
+    memset(meta->intra_modes_bottom, DC_PRED, sizeof(meta->intra_modes_bottom));
+}
 
 /* 7.3.5 */
 void CAFUNC(read_macroblock,
@@ -918,29 +727,26 @@ void CAFUNC(read_macroblock,
 
     mb->slice_type = sh->slice_type;
 
-    int cbp_luma = intra_mb
-        ? i_mb_type_info[mb_type].cbp_luma
-        : -1;
-
-    int cbp_chroma = intra_mb
-        ? i_mb_type_info[mb_type].cbp_chroma
-        : -1;
+    int cbp_luma   = intra_mb ? i_mb_type_info[mb_type].cbp_luma   : 0;
+    int cbp_chroma = intra_mb ? i_mb_type_info[mb_type].cbp_chroma : 0;
 
     mb->residuals.cbp_chroma = cbp_chroma;
     mb->residuals.cbp_luma = cbp_luma;
+    mb->t_8x8_flag = 0;
 
-    MacroblockMetadata *meta = &ctx->mb_metadata[mb->mbAddr];
-    meta->mb_type     = mb->mb_type;
+    MacroblockMetadata *meta = mb->meta;
+    CACALL(reset_metadata, meta, mb->mb_type);
     meta->cbp_luma    = cbp_luma;
     meta->cbp_chroma  = cbp_chroma;
-    meta->t_8x8_flag  = 0;
-    meta->mb_qp_delta = 0;
-    mb->t_8x8_flag = 0;
-    memset(meta->coded_block_flag, 0, 14 * 16);
-    memset(meta->mvd, 0, 2 * 16 * 2 * sizeof(int16_t));
-    memset(ctx->curr_pic->refs[mb->mbAddr].idx, 0, sizeof(ctx->curr_pic->refs->idx));
 
+    #if CABAC
+        /* the blocks of a neighbour that is not available are taken as coded in intra macroblocks, not in the other ones */
+        mb->left_blocks = mb->has_mb_a ? mb->left->coded_blocks : intra_mb ? ~0u : 0;
+        mb->top_blocks  = mb->has_mb_b ? mb->top->coded_blocks  : intra_mb ? ~0u : 0;
 
+        /* read_mb_pred() and read_sub_mb_pred() write those of the macroblocks that send some */
+        if (!IS_I_SLICE(sh->slice_type)) memset(ctx->mvd[mb->mbAddr], 0, sizeof(ctx->mvd[0]));
+    #endif
 
 
     if (type == MB_TYPE_INTRA_PCM) { // just inject the samples directly
@@ -969,6 +775,11 @@ void CAFUNC(read_macroblock,
 
         reset_motion_info(mb->mbAddr, ctx);
 
+        /* what the contexts of the next macroblocks expect */
+        meta->coded_blocks = ~0u;
+        meta->cbp_luma     = 15;
+        meta->cbp_chroma   = 2;
+
         #if CABAC
             cabac_init_engine(ctx);
         #endif
@@ -990,9 +801,7 @@ void CAFUNC(read_macroblock,
         } else {
             if (pps->transform_8x8_mode_flag && IS_INTRA4x4(type)) {
                 #if CABAC
-                    int inc = (mb->has_mb_a && ctx->mb_metadata[mb->mbAddr - 1].t_8x8_flag) +
-                              (mb->has_mb_b && ctx->mb_metadata[mb->mbAddr + mb->mb_b_off].t_8x8_flag);
-                    mb->t_8x8_flag = cabac_get_bit(ctx, 399 + inc);
+                    mb->t_8x8_flag = cabac_get_bit(ctx, 399 + mb->left->t_8x8_flag + mb->top->t_8x8_flag);
                 #else
                     mb->t_8x8_flag = read_u(br, 1);
                 #endif
@@ -1022,9 +831,7 @@ void CAFUNC(read_macroblock,
                 (!IS_DIRECT(type) || sps->direct_8x8_inference_flag)) {
 
                 #if CABAC
-                    int inc = (mb->has_mb_a && ctx->mb_metadata[mb->mbAddr - 1].t_8x8_flag) +
-                              (mb->has_mb_b && ctx->mb_metadata[mb->mbAddr + mb->mb_b_off].t_8x8_flag);
-                    mb->t_8x8_flag = cabac_get_bit(ctx, 399 + inc);
+                    mb->t_8x8_flag = cabac_get_bit(ctx, 399 + mb->left->t_8x8_flag + mb->top->t_8x8_flag);
                 #else
                     mb->t_8x8_flag = read_u(br, 1);
                 #endif
@@ -1047,7 +854,9 @@ void CAFUNC(read_macroblock,
             mb->QPY = (uint32_t)mb->mbAddr == sh->first_mb
                 ? (pps->pic_init_qp + sh->slice_qp_delta + 52) % 52
                 : ctx->prevQPY;
-            memset(ctx->total_coeffs[mb->mbAddr], 0, 24);
+            #if !CABAC
+                memset(ctx->total_coeffs[mb->mbAddr], 0, 24);
+            #endif
         }
     }
 
@@ -1085,6 +894,7 @@ void CAFUNC(decode_slice,
 
 
     ctx->current_slice->num_mbs = 0;
+    ctx->currMb->mbAddr = NO_MB_ADDR;
 
     int mbaff_frame_flag = sh->sps->mb_aff_flag;
     int currMbAddr = sh->first_mb * (1 + mbaff_frame_flag);
@@ -1101,10 +911,9 @@ void CAFUNC(decode_slice,
                 Macroblock *mb = ctx->currMb;
                 reset_mb(mb, currMbAddr, ctx);
                 derive_macroblock_neighbors(mb, sh->first_mb, ctx);
-                int inc = (mb->has_mb_a && ctx->mb_metadata[currMbAddr - 1].mb_skip_flag == 0) +
-                          (mb->has_mb_b && ctx->mb_metadata[currMbAddr + mb->mb_b_off].mb_skip_flag == 0);
+                int inc = !mb->left->mb_skip_flag + !mb->top->mb_skip_flag;
                 mb_skip_flag = IS_P_SLICE(sh->slice_type) ? cabac_get_bit(ctx, 11+inc) : cabac_get_bit(ctx, 24+inc);
-                ctx->mb_metadata[currMbAddr].mb_skip_flag = mb_skip_flag;
+                mb->meta->mb_skip_flag = mb_skip_flag;
                 moreDataFlag = !mb_skip_flag;
 
                 if (mb_skip_flag) {
@@ -1133,17 +942,17 @@ void CAFUNC(decode_slice,
                     mb->QPC[0] = QPcTable[qPiCb];
                     mb->QPC[1] = QPcTable[qPiCr];
 
-                    MacroblockMetadata *meta = &ctx->mb_metadata[mb->mbAddr];
-                    meta->mb_type     = MB_TYPE_SKIP;
+                    MacroblockMetadata *meta = mb->meta;
+                    CACALL(reset_metadata, meta, MB_TYPE_SKIP);
                     meta->QPY         = mb->QPY;
                     meta->QPC[0]      = mb->QPC[0];
                     meta->QPC[1]      = mb->QPC[1];
-                    meta->cbp_luma    = 0;
-                    meta->cbp_chroma  = 0;
-                    meta->t_8x8_flag  = 0;
-                    meta->mb_qp_delta = 0;
                     ctx->curr_pic->mb_types[mb->mbAddr] = mb->mb_type;
-                    memset(ctx->total_coeffs[mb->mbAddr], 0, 24);
+                    #if CABAC
+                        memset(ctx->mvd[mb->mbAddr], 0, sizeof(ctx->mvd[0]));
+                    #else
+                        memset(ctx->total_coeffs[mb->mbAddr], 0, 24);
+                    #endif
 
                     // for P_Skip only
                     // B_Skip will get this replaced later

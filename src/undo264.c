@@ -454,6 +454,7 @@ PRIVATE void decoder_alloc_metadata(Undo264Context *ctx) {
 
     ctx->mb_metadata = calloc_check(ctx->num_mbs, sizeof( MacroblockMetadata), ctx);
     ctx->total_coeffs = calloc_check(ctx->num_mbs, sizeof( uint8_t [24]), ctx);
+    ctx->mvd = calloc_check(ctx->num_mbs, sizeof( uint8_t [2][8][2]), ctx);
 
     init_blk_off_tables(ctx); // they hold offsets to the MBs of the row above, which depend on the width
 
@@ -463,7 +464,9 @@ PRIVATE void decoder_alloc_metadata(Undo264Context *ctx) {
 PRIVATE void decoder_free_metadata(Undo264Context *ctx) {
     free(ctx->mb_metadata);
     free(ctx->total_coeffs);
+    free(ctx->mvd);
     ctx->mb_metadata = NULL;
+    ctx->mvd = NULL;
     ctx->total_coeffs = NULL;
     ctx->mb_metadata_initialized = false;
 }

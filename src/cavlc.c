@@ -308,6 +308,8 @@ void residual_block_cavlc(Macroblock *mb, int blkIdx, int iCbCr, int bt, int16_t
     coeff_token(mb, blkIdx, iCbCr, bt, isLuma, &totalCoeff, &trailingOnes, &nC, sh, ctx);
 
     if (totalCoeff > 0) {
+        if (bt == LUMA_LEVEL_4x4 || bt == LUMA_INTRA_16x16_AC_LEVEL) mb->meta->coded_blocks |= CODED_LUMA(blkIdx);
+
         parse_level(cavlc->level_val, totalCoeff, trailingOnes, ctx);
 
         parse_run(cavlc->run_val, totalCoeff, maxNumCoeff, startIdx, endIdx, ctx);

@@ -356,9 +356,9 @@ void picture_info_add_macroblock(const Macroblock *mb, Undo264Context *ctx) {
     int8_t *modes = info->intra_modes[addr];
     memset(modes, -1, 16);
     if (IS_INTRA16x16(type)) {
-        modes[0] = (int8_t)meta->intra_16x16_pred_mode;
+        modes[0] = (int8_t)mb->u.i.mb_info.pred_mode;
     } else if (IS_INTRANxN(type)) {
-        memcpy(modes, meta->intra_NxN_pred_mode, IS_INTRA4x4(type) ? 16 : 4);
+        memcpy(modes, mb->intra_modes, IS_INTRA4x4(type) ? 16 : 4);
     }
     info->intra_chroma_mode[addr] = IS_INTRA(type) && !IS_PCM(type) ? (int8_t)meta->intra_chroma_pred_mode : -1;
 

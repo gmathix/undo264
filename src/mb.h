@@ -84,26 +84,44 @@ typedef struct {
 } MacroblockResiduals ;
 
 
+/* coded_blocks: bit of a block that has coefficients */
+#define CODED_LUMA(blk4x4)         (1u << (blk4x4))                 // raster order
+#define CODED_LUMA_8X8(blk8x8)     (0x33u << (((blk8x8) & 1) * 2 + ((blk8x8) >> 1) * 8))
+#define CODED_CHROMA_AC_SHIFT(c)   (16 + 4 * (c))                   // c: 0 for Cb, 1 for Cr. 4 blocks, raster order
+#define CODED_LUMA_DC              (1u << 24)
+#define CODED_CHROMA_DC(c)         (1u << (25 + (c)))
+
 /**
- * Small struct containing only the small information about a macroblock, needed for further decoding
+ * What the next macroblocks, the deblocking filter and the picture info need to know about a macroblock. There is one for
+ * each macroblock of the picture: keep it small
  */
 typedef struct MacroblockMetadata {
-    int32_t mb_type;
-    int8_t  mb_qp_delta;
-    int32_t sub_mb_type[4];
-    int8_t  coded_block_flag[14][16];
-    int8_t  mb_skip_flag;
-    uint8_t QPY;
-    uint8_t QPC[2];
-    uint8_t t_8x8_flag;
-    uint8_t cbp_luma;
-    uint8_t cbp_chroma;
-    int16_t mvd[2][16][2];
-    uint8_t intra_chroma_pred_mode;
-    uint8_t intra_NxN_pred_mode[16]; // 8x8 will just use first 4 values
-    uint8_t intra_16x16_pred_mode;
-
+    int32_t  mb_type;
+    uint32_t coded_blocks;          // bits above. It is coded_block_flag for CABAC (all set for PCM), and tells the deblocking
+                                    // filter which blocks have coefficients. With the 8x8 transform, a 8x8 block sets its 4 bits
+    uint8_t  QPY;
+    uint8_t  QPC[2];
+    uint8_t  t_8x8_flag;
+    uint8_t  cbp_luma;
+    uint8_t  cbp_chroma;
+    int8_t   mb_qp_delta;
+    uint8_t  mb_skip_flag;
+    uint8_t  ref_gt0;               // CABAC: bit list*4 + blk8x8 is set if a ref_idx > 0 was sent for this partition
+    uint8_t  intra_chroma_pred_mode;
+    uint8_t  intra_modes_right[4];  // modes of the 4x4 blocks that the next macroblocks see: right column, from the top,
+    uint8_t  intra_modes_bottom[4]; // and bottom row, from the left. DC_PRED if the macroblock is not I4x4 or I8x8
 } MacroblockMetadata ;
+_Static_assert(sizeof(MacroblockMetadata) <= 32, "metadata of a macroblock");
+
+/* neighbour that is not available: what the syntax elements infer from it. mb_type is 0, that no IS_xxx() is true for */
+extern const MacroblockMetadata unavailable_mb;
+
+
+/* Small grids that hold a value for each 4x4 block of a macroblock, with the row above and the column on the left, so that the
+ * neighbours of a block are always at the same offsets: left is -1, top is -GRID_STRIDE */
+#define GRID_STRIDE 8
+#define GRID_SIZE   (5 * GRID_STRIDE)
+static always_inline int grid_pos(int blk4x4) { return GRID_STRIDE + 1 + (blk4x4 & 3) + (blk4x4 >> 2) * GRID_STRIDE; }
 
 
 typedef struct Macroblock {
@@ -122,8 +140,15 @@ typedef struct Macroblock {
     int has_mb_a, has_mb_b, has_mb_c, has_mb_d;
     int mb_a_off, mb_b_off, mb_c_off, mb_d_off;
 
+    MacroblockMetadata       *meta;       // of this macroblock
+    const MacroblockMetadata *left, *top; // of its neighbours, or unavailable_mb
+    uint32_t left_blocks, top_blocks;     // CABAC: their coded_blocks, or what is inferred if they are not available
+
     int32_t mb_qp_delta, QPY, QPC[2];
     int     t_8x8_flag;
+
+    uint8_t intra_modes[16];              // I4x4: of each block in raster order. I8x8: only the first 4
+    uint8_t mvd_grid[2][GRID_SIZE][2];    // CABAC: absolute vector differences, up to 255
 
     MacroblockResiduals residuals;
 
@@ -248,48 +273,43 @@ static always_inline Neighbors derive_neighbors_2x2(Macroblock *mb, int blkIdx, 
     return n;
 }
 
+/* mb_x and mb_y have to be set. A neighbour is available if it is in the picture and in the slice */
 static always_inline void derive_macroblock_neighbors(Macroblock *mb, int first_mb_in_slice, const Undo264Context *ctx) {
-    int mb_addr = mb->mbAddr;
-    int mb_width = ctx->ps->sps->pic_width_in_mbs;
+    const int width = ctx->mb_width;
+    const int first = first_mb_in_slice;
+    const int above = mb->mbAddr - width;
 
-    if (mb_addr % mb_width != 0 && mb_addr-1 >= first_mb_in_slice) {
-        mb->has_mb_a = 1;
-        mb->mb_a_off = - 1;
-    } else { // top left, can't have A neighbor
-        mb->has_mb_a = 0;
-        mb->mb_a_off = 0;
-    }
-    if (mb_addr / mb_width >= 1 && mb_addr-mb_width >= first_mb_in_slice) {
-        mb->has_mb_b = 1;
-        mb->mb_b_off = - mb_width;
-    } else { // top row, can't have B neighbor
-        mb->has_mb_b = 0;
-        mb->mb_b_off = 0;
-    }
-    if (mb_addr / mb_width >= 1 &&
-        (mb_addr+1) % mb_width != 0 && mb_addr-mb_width+1 >= first_mb_in_slice) {
-        mb->has_mb_c = 1;
-        mb->mb_c_off = - mb_width + 1;
-        } else { // top row or right column, can't have C neighbor
-            mb->has_mb_c = 0;
-            mb->mb_c_off = 0;
-        }
-    if (mb_addr / mb_width >= 1 &&
-        mb_addr % mb_width != 0 && mb_addr-mb_width-1 >= first_mb_in_slice) {
-        mb->has_mb_d = 1;
-        mb->mb_d_off = - mb_width - 1;
-        } else { // top row or left column, can't have D neighbor
-            mb->has_mb_d = 0;
-            mb->mb_d_off = 0;
-        }
+    mb->has_mb_a = mb->mb_x > 0 && mb->mbAddr - 1 >= first;
+    mb->has_mb_b = above >= first;
+    mb->has_mb_c = mb->mb_y > 0 && mb->mb_x + 1 < width && above + 1 >= first;
+    mb->has_mb_d = mb->mb_x > 0 && above - 1 >= first;
+
+    mb->mb_a_off = mb->has_mb_a ? -1         : 0;
+    mb->mb_b_off = mb->has_mb_b ? -width     : 0;
+    mb->mb_c_off = mb->has_mb_c ? -width + 1 : 0;
+    mb->mb_d_off = mb->has_mb_d ? -width - 1 : 0;
+
+    mb->meta = &ctx->mb_metadata[mb->mbAddr];
+    mb->left = mb->has_mb_a ? mb->meta - 1     : &unavailable_mb;
+    mb->top  = mb->has_mb_b ? mb->meta - width : &unavailable_mb;
 }
+
+/* mbAddr of a Macroblock before the first one of a slice */
+#define NO_MB_ADDR (-2)
 
 static always_inline void reset_mb(Macroblock *mb, int mbAddr, const Undo264Context *ctx) {
     memset(&mb->u, 0, sizeof(mb->u));
 
+    if (mbAddr == mb->mbAddr + 1) {
+        if (++mb->mb_x == ctx->mb_width) {
+            mb->mb_x = 0;
+            mb->mb_y++;
+        }
+    } else if (mbAddr != mb->mbAddr) {
+        mb->mb_y = mbAddr / ctx->mb_width;
+        mb->mb_x = mbAddr % ctx->mb_width;
+    }
     mb->mbAddr = mbAddr;
-    mb->mb_y   = mbAddr / ctx->ps->sps->pic_width_in_mbs;
-    mb->mb_x   = mbAddr % ctx->ps->sps->pic_width_in_mbs;
     mb->p_pic  = ctx->curr_pic;
 }
 

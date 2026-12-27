@@ -112,62 +112,26 @@ int cabac_get_bit_bypass(const Undo264Context *ctx) {
 }
 
 
-int read_coded_block_flag(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, const Undo264Context *ctx) {
-    static const int16_t ctxIdxOffset[14] = {85, 85, 85, 85, 85, 1012, 460, 460, 460, 1012, 472, 472, 472, 1012};
-    static const int8_t  ctxIdxCatOffset[14] = {0, 4, 8, 12, 16, 0, 0, 4, 8, 4, 0, 4, 8, 8};
+/* 9.3.3.1.1.9. blkIdx: raster order for the luma blocks, 0-3 for the chroma ones */
+static int read_coded_block_flag(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, const Undo264Context *ctx) {
+    static const int16_t ctxIdxOffset[5] = {85, 85+4, 85+8, 85+12, 85+16};
 
-    if (blockType == CHROMA_AC_LEVEL || blockType == LUMA_LEVEL_8x8) {
-        blkIdx = map_4x4[blkIdx * 4];
-    }
-    Neighbors n = derive_neighbors_4x4(mb, blkIdx, ctx);
-    bool blockA_av = false, blockB_av = false;
-
-    int blockTypeA = blockType;
-    int blockTypeB = blockType;
-
-    MacroblockMetadata metaA = n.a.av ? ctx->mb_metadata[mb->mbAddr + n.a.mb_off] : ctx->mb_metadata[mb->mbAddr];
-    MacroblockMetadata metaB = n.b.av ? ctx->mb_metadata[mb->mbAddr + n.b.mb_off] : ctx->mb_metadata[mb->mbAddr];
-    if (blockType == LUMA_INTRA_16x16_DC_LEVEL || blockType == CB_INTRA_16x16_DC_LEVEL || blockType == CR_INTRA_16x16_DC_LEVEL) {
-        blockA_av = mb->has_mb_a && IS_INTRA16x16(ctx->mb_metadata[mb->mbAddr + mb->mb_a_off].mb_type);
-        blockB_av = mb->has_mb_b && IS_INTRA16x16(ctx->mb_metadata[mb->mbAddr + mb->mb_b_off].mb_type);
-    } else if (blockType == LUMA_INTRA_16x16_AC_LEVEL || blockType == LUMA_LEVEL_4x4 || blockType == LUMA_LEVEL_8x8) {
-        blockA_av = n.a.av && !IS_SKIP(metaA.mb_type) && !IS_PCM(metaA.mb_type) && (metaA.cbp_luma >> (map_4x4[n.a.idx] >> 2) & 1) != 0;
-        blockB_av = n.b.av && !IS_SKIP(metaB.mb_type) && !IS_PCM(metaB.mb_type) && (metaB.cbp_luma >> (map_4x4[n.b.idx] >> 2) & 1) != 0;
-        if (blockA_av && ctx->mb_metadata[mb->mbAddr + n.a.mb_off].t_8x8_flag) blockTypeA = LUMA_LEVEL_8x8;
-        if (blockB_av && ctx->mb_metadata[mb->mbAddr + n.b.mb_off].t_8x8_flag) blockTypeB = LUMA_LEVEL_8x8;
-    } else if (blockType == CHROMA_DC_LEVEL) {
-        blockA_av = n.a.av && !IS_SKIP(metaA.mb_type) && !IS_PCM(metaA.mb_type) && metaA.cbp_chroma != 0;
-        blockB_av = n.b.av && !IS_SKIP(metaB.mb_type) && !IS_PCM(metaB.mb_type) && metaB.cbp_chroma != 0;
+    const uint32_t cur = mb->meta->coded_blocks;
+    int a, b;
+    if (blockType == LUMA_LEVEL_4x4 || blockType == LUMA_INTRA_16x16_AC_LEVEL) {
+        a = blkIdx & 3   ? cur >> (blkIdx - 1) : mb->left_blocks >> (blkIdx + 3);
+        b = blkIdx >> 2  ? cur >> (blkIdx - 4) : mb->top_blocks  >> (blkIdx + 12);
     } else if (blockType == CHROMA_AC_LEVEL) {
-        blockA_av = n.a.av && !IS_SKIP(metaA.mb_type) && !IS_PCM(metaA.mb_type) && metaA.cbp_chroma == 2;
-        blockB_av = n.b.av && !IS_SKIP(metaB.mb_type) && !IS_PCM(metaB.mb_type) && metaB.cbp_chroma == 2;
-    } else {
-        // the rest belongs to 4:2:2 or 4:4:4 stuff so not planning to implement them yet
+        int bit = CODED_CHROMA_AC_SHIFT(iCbCr) + blkIdx;
+        a = blkIdx & 1   ? cur >> (bit - 1) : mb->left_blocks >> (bit + 1);
+        b = blkIdx >> 1  ? cur >> (bit - 2) : mb->top_blocks  >> (bit + 2);
+    } else { // one DC block per macroblock
+        uint32_t bit = blockType == CHROMA_DC_LEVEL ? CODED_CHROMA_DC(iCbCr) : CODED_LUMA_DC;
+        a = (mb->left_blocks & bit) != 0;
+        b = (mb->top_blocks  & bit) != 0;
     }
 
-    bool condTermA, condTermB;
-    if ((!n.a.av && IS_INTER(mb->mb_type)) ||
-        (n.a.av && !blockA_av && !IS_PCM(ctx->mb_metadata[mb->mbAddr + n.a.mb_off].mb_type))) {
-        condTermA = false;
-    } else if ((!n.a.av && IS_INTRA(mb->mb_type)) ||
-                (IS_PCM(ctx->mb_metadata[mb->mbAddr + n.a.mb_off].mb_type))) {
-        condTermA = true;
-    } else {
-        condTermA = ctx->mb_metadata[mb->mbAddr + n.a.mb_off].coded_block_flag[blockTypeA][n.a.idx] >> iCbCr & 1;
-    }
-    if ((!n.b.av && IS_INTER(mb->mb_type)) ||
-        (n.b.av && !blockB_av && !IS_PCM(ctx->mb_metadata[mb->mbAddr + n.b.mb_off].mb_type))) {
-        condTermB = false;
-    } else if ((!n.b.av && IS_INTRA(mb->mb_type)) ||
-                (IS_PCM(ctx->mb_metadata[mb->mbAddr + n.b.mb_off].mb_type))) {
-        condTermB = true;
-    } else {
-        condTermB = ctx->mb_metadata[mb->mbAddr + n.b.mb_off].coded_block_flag[blockTypeB][n.b.idx] >> iCbCr & 1;
-    }
-
-    int ctxIdx = ctxIdxOffset[blockType] + ctxIdxCatOffset[blockType] + condTermA + 2*condTermB;
-
-    return cabac_get_bit(ctx, ctxIdx);
+    return cabac_get_bit(ctx, ctxIdxOffset[blockType] + (a & 1) + 2*(b & 1));
 }
 
 int read_significant_coeff_flag(int coeffIdx, BlockType blockType, const Undo264Context *ctx) {
@@ -270,35 +234,20 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
 
 
 
-    int codedBlockFlag = 1;
-    if (maxNumCoeff != 64) {
-        codedBlockFlag = read_coded_block_flag(mb, blkIdx, iCbCr, blockType, ctx);
-    }
-
-
-    // store coded_block_flag
-    if (blockType == LUMA_INTRA_16x16_DC_LEVEL || blockType == CB_INTRA_16x16_DC_LEVEL || blockType == CR_INTRA_16x16_DC_LEVEL) {
-        memset(ctx->mb_metadata[mb->mbAddr].coded_block_flag[blockType], codedBlockFlag, 16);
-        if (blockType == LUMA_INTRA_16x16_DC_LEVEL) memset(&ctx->total_coeffs[mb->mbAddr][0], codedBlockFlag, 16);
-    } else if (blockType == LUMA_INTRA_16x16_AC_LEVEL || blockType == LUMA_LEVEL_4x4) {
-        ctx->mb_metadata[mb->mbAddr].coded_block_flag[LUMA_INTRA_16x16_AC_LEVEL][blkIdx] = codedBlockFlag;
-        ctx->mb_metadata[mb->mbAddr].coded_block_flag[LUMA_LEVEL_4x4][blkIdx] = codedBlockFlag;
-
-        // exclusively for the deblocking filter here, just say that this block has nonzero coeffs or not
-        if (blockType == LUMA_LEVEL_4x4) ctx->total_coeffs[mb->mbAddr][blkIdx] = codedBlockFlag;
-    } else if (blockType == CHROMA_DC_LEVEL) {
-        for (int i = 0; i < 16; i++) {
-            ctx->mb_metadata[mb->mbAddr].coded_block_flag[blockType][i] |= codedBlockFlag << iCbCr;
-        }
-    } else if (blockType == CHROMA_AC_LEVEL || blockType == LUMA_LEVEL_8x8) {
-        for (int i = 0; i < 4; i++) {
-            ctx->mb_metadata[mb->mbAddr].coded_block_flag[blockType][map_4x4[blkIdx*4] + i + (i >= 2)*2] |= codedBlockFlag << iCbCr;
-            if (blockType == LUMA_LEVEL_8x8) ctx->total_coeffs[mb->mbAddr][map_4x4[blkIdx*4] + i + (i >= 2)*2] = codedBlockFlag;
-        }
-    } else {
-        // the rest belongs to 4:2:2 or 4:4:4 stuff so not planning to implement them yet
-    }
     memset(coeffLevel, 0, maxNumCoeff * sizeof(int16_t));
+
+    /* it is not sent for the 8x8 blocks: cbp_luma tells */
+    if (blockType != LUMA_LEVEL_8x8 && !read_coded_block_flag(mb, blkIdx, iCbCr, blockType, ctx)) return;
+
+    switch (blockType) {
+        case LUMA_INTRA_16x16_DC_LEVEL: mb->meta->coded_blocks |= CODED_LUMA_DC;                                 break;
+        case LUMA_INTRA_16x16_AC_LEVEL:
+        case LUMA_LEVEL_4x4:            mb->meta->coded_blocks |= CODED_LUMA(blkIdx);                            break;
+        case LUMA_LEVEL_8x8:            mb->meta->coded_blocks |= CODED_LUMA_8X8(blkIdx);                        break;
+        case CHROMA_DC_LEVEL:           mb->meta->coded_blocks |= CODED_CHROMA_DC(iCbCr);                        break;
+        case CHROMA_AC_LEVEL:           mb->meta->coded_blocks |= 1u << (CODED_CHROMA_AC_SHIFT(iCbCr) + blkIdx); break;
+        default: break; // 4:4:4 only
+    }
 
 
     int8_t significant_coeff_flag[64];
@@ -307,34 +256,32 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
     int numDecodAbsGt1 = 0;
 
 
-    if (codedBlockFlag) {
-        int numCoeff = endIdx + 1;
-        int i = startIdx;
-        while (i < numCoeff - 1) {
-            significant_coeff_flag[i] = read_significant_coeff_flag(i, blockType, ctx);
-            if (significant_coeff_flag[i]) {
-                int8_t last_significant_coeff_flag = read_last_significant_coeff_flag(i, blockType, ctx);
-                if (last_significant_coeff_flag) {
-                    numCoeff = i + 1;
-                }
+    int numCoeff = endIdx + 1;
+    int i = startIdx;
+    while (i < numCoeff - 1) {
+        significant_coeff_flag[i] = read_significant_coeff_flag(i, blockType, ctx);
+        if (significant_coeff_flag[i]) {
+            int8_t last_significant_coeff_flag = read_last_significant_coeff_flag(i, blockType, ctx);
+            if (last_significant_coeff_flag) {
+                numCoeff = i + 1;
             }
-            i++;
         }
+        i++;
+    }
 
-        int coeff_abs_level, coeff_sign_flag;
-        coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-        coeff_sign_flag = read_coeff_sign_flag(ctx);
-        coeffLevel[numCoeff - 1] = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
-        numDecodAbsEq1 += coeff_abs_level == 1;
-        numDecodAbsGt1 += coeff_abs_level > 1;
-        for (int i = numCoeff - 2; i >= startIdx; i--) {
-            if (significant_coeff_flag[i]) {
-                coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-                coeff_sign_flag = read_coeff_sign_flag(ctx);
-                coeffLevel[i]   = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
-                numDecodAbsEq1 += coeff_abs_level == 1;
-                numDecodAbsGt1 += coeff_abs_level > 1;
-            }
+    int coeff_abs_level, coeff_sign_flag;
+    coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
+    coeff_sign_flag = read_coeff_sign_flag(ctx);
+    coeffLevel[numCoeff - 1] = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
+    numDecodAbsEq1 += coeff_abs_level == 1;
+    numDecodAbsGt1 += coeff_abs_level > 1;
+    for (int i = numCoeff - 2; i >= startIdx; i--) {
+        if (significant_coeff_flag[i]) {
+            coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
+            coeff_sign_flag = read_coeff_sign_flag(ctx);
+            coeffLevel[i]   = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
+            numDecodAbsEq1 += coeff_abs_level == 1;
+            numDecodAbsGt1 += coeff_abs_level > 1;
         }
     }
 }

@@ -84,7 +84,9 @@ typedef struct Undo264Context {
     int  mb_height;
 
     struct MacroblockMetadata *mb_metadata;
-    uint8_t (*total_coeffs)           [24]; // 16 values for luma, 4 values for Cb, 4 values for Cr
+    uint8_t (*total_coeffs)           [24]; // CAVLC: 16 values for luma, 4 values for Cb, 4 values for Cr
+    uint8_t (*mvd)                    [2][8][2]; // CABAC: absolute vector differences of the 4x4 blocks that the next macroblocks
+                                                 // see: bottom row from the left, then right column from the top
 
     int8_t prevQPY;
 
@@ -163,7 +165,7 @@ typedef struct Undo264Context {
     // small buffers used for bS derivation
     int16_t  mv_cache          [2][48];
     uint16_t ref_cache         [2][24]; // dpb_pic_id of the reference pictures, unique across views
-    uint8_t  total_coeff_cache    [24];
+    uint8_t  coded_cache          [24]; // whether the block has coefficients
 } Undo264Context ;
 
 

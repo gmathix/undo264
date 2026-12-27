@@ -60,55 +60,33 @@ int8_t tc0_tables[256][52][16] __attribute__((aligned(16)));
 static void fill_ctx_cache(bool filter_left, bool filter_top, int mb_width, Macroblock *mb, Picture *pic, Undo264Context *ctx) {
     if (filter_left) {
         int mbAddrA = mb->mbAddr - 1;
-        MacroblockMetadata metaA = ctx->mb_metadata[mbAddrA];
         for (int i = 0; i < 4; i++) {
-            int i8x8 = 1 + (i/2)*2;
             ctx->ref_cache[L0][i]       = pic->refs[mbAddrA].id[L0][1+(i&2)];
             ctx->ref_cache[L1][i]       = pic->refs[mbAddrA].id[L1][1+(i&2)];
             ctx->mv_cache[L0][i<<1]     = pic->motion_val[mbAddrA][L0][3+(i<<2)][0];
             ctx->mv_cache[L0][(i<<1)+1] = pic->motion_val[mbAddrA][L0][3+(i<<2)][1];
             ctx->mv_cache[L1][i<<1]     = pic->motion_val[mbAddrA][L1][3+(i<<2)][0];
             ctx->mv_cache[L1][(i<<1)+1] = pic->motion_val[mbAddrA][L1][3+(i<<2)][1];
-            if (!metaA.t_8x8_flag) ctx->total_coeff_cache[i]   = ctx->total_coeffs[mbAddrA][3+(i<<2)];
-            else ctx->total_coeff_cache[i] = (metaA.cbp_luma & (1 << i8x8)) > 0;
+            ctx->coded_cache[i] = ctx->mb_metadata[mbAddrA].coded_blocks >> (3+(i<<2)) & 1;
         }
     }
-    MacroblockMetadata meta = ctx->mb_metadata[mb->mbAddr];
     for (int i = 0 ; i < 16; i++) {
         ctx->ref_cache[L0][4+i] = pic->refs[mb->mbAddr].id[L0][blk_8x8_of(i)];
         ctx->ref_cache[L1][4+i] = pic->refs[mb->mbAddr].id[L1][blk_8x8_of(i)];
     }
     memcpy(&ctx->mv_cache[L0][8], &pic->motion_val[mb->mbAddr][L0][0], 32 * sizeof(int16_t));
     memcpy(&ctx->mv_cache[L1][8], &pic->motion_val[mb->mbAddr][L1][0], 32 * sizeof(int16_t));
-    if (!meta.t_8x8_flag) memcpy(&ctx->total_coeff_cache[4], &ctx->total_coeffs[mb->mbAddr][0], 16 * sizeof(uint8_t));
-    else {
-        for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-            int tc = (meta.cbp_luma & (1 << i8x8)) > 0;
-            int base = map_4x4[i8x8<<2];
-            ctx->total_coeff_cache[4+base+0] = tc;
-            ctx->total_coeff_cache[4+base+1] = tc;
-            ctx->total_coeff_cache[4+base+4] = tc;
-            ctx->total_coeff_cache[4+base+5] = tc;
-        }
-    }
+    for (int i = 0; i < 16; i++) ctx->coded_cache[4+i] = ctx->mb_metadata[mb->mbAddr].coded_blocks >> i & 1;
 
     if (filter_top) {
         int mbAddrB = mb->mbAddr - mb_width;
-        MacroblockMetadata metaB = ctx->mb_metadata[mbAddrB];
         for (int i = 0; i < 4; i++) {
             ctx->ref_cache[L0][20+i]       = pic->refs[mbAddrB].id[L0][2+(i>>1)];
             ctx->ref_cache[L1][20+i]       = pic->refs[mbAddrB].id[L1][2+(i>>1)];
         }
         memcpy(&ctx->mv_cache[L0][40], &pic->motion_val[mbAddrB][L0][12], 8 * sizeof(int16_t));
         memcpy(&ctx->mv_cache[L1][40], &pic->motion_val[mbAddrB][L1][12], 8 * sizeof(int16_t));
-        if (!metaB.t_8x8_flag) memcpy(&ctx->total_coeff_cache[20], &ctx->total_coeffs[mbAddrB][12], 4 * sizeof(uint8_t));
-        else {
-            for (int i8x8 = 2; i8x8 < 4; i8x8++) {
-                int tc = (metaB.cbp_luma & (1 << i8x8)) > 0;
-                ctx->total_coeff_cache[20+i8x8*2-4] = tc;
-                ctx->total_coeff_cache[20+i8x8*2-3] = tc;
-            }
-        }
+        for (int i = 0; i < 4; i++) ctx->coded_cache[20+i] = ctx->mb_metadata[mbAddrB].coded_blocks >> (12+i) & 1;
     }
 }
 
@@ -155,7 +133,7 @@ static void derive_low_bS_list_fast(SliceHeader *sh, int bS_list[2][4][4], const
         for (int i = 0; i < 4; i++) {
             int idx_n = edge == 0 ? i : 4+(i<<2)+edge-1;
             int idx = ((i+1)<<2)+edge;
-            if (ctx->total_coeff_cache[idx_n] || ctx->total_coeff_cache[idx]) {
+            if (ctx->coded_cache[idx_n] || ctx->coded_cache[idx]) {
                 bS_list[0][edge][i] = 2;
             } else {
                 bS_list[0][edge][i] = check_mv(sh, idx, idx_n, ctx);
@@ -167,7 +145,7 @@ static void derive_low_bS_list_fast(SliceHeader *sh, int bS_list[2][4][4], const
     for (int edge = 0; edge < 4; edge++) {
         for (int i = 0; i < 4; i++) {
             int top_pos = edge == 0 ? 20 : edge<<2;
-            if (ctx->total_coeff_cache[top_pos+i] || ctx->total_coeff_cache[4+(edge<<2)+i]) {
+            if (ctx->coded_cache[top_pos+i] || ctx->coded_cache[4+(edge<<2)+i]) {
                 bS_list[1][edge][i] = 2;
             } else {
                 bS_list[1][edge][i] = check_mv(sh, 4+(edge<<2)+i, top_pos+i, ctx);
@@ -424,6 +402,7 @@ void init_tc0_tables(void) {
 
 void deblock_slice(Picture *pic, SliceHeader *sh, Undo264Context *ctx) {
     pthread_once(&tc0_tables_once, init_tc0_tables);
+    ctx->scratchMb->mbAddr = NO_MB_ADDR;
     for (unsigned i = sh->first_mb; i < sh->first_mb + ctx->current_slice->num_mbs; i++) {
         if (IS_INTRA(ctx->mb_metadata[i].mb_type)) {
             deblock_macroblock_intra(pic, sh, i, ctx);
