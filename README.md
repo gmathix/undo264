@@ -103,6 +103,33 @@ allowing runtime dispatch with CPU features detection.
 
 # Viewer
 
+The viewer is being rewritten in C, to play streams while undo264 decodes them. For now there are two of them: the new
+one is a player, and the Python one below is still the one that inspects macroblocks.
+
+## Player (new viewer)
+
+```shell
+cmake --preset viewer              # needs SDL3, OpenGL 3.3 and a C++ compiler. Downloads Dear ImGui
+cmake --build --preset viewer -j
+build/viewer/undo264_viewer [file.264]
+```
+
+It plays raw H.264 streams (Annex B), only their base view for now. Files can also be dropped on the window.
+The colours follow what the stream says (matrix, range, position of the chroma samples, sample aspect ratio); the primaries
+and the transfer function are not converted. If the decoder is too slow for a stream, it is played slower, and the real
+speed is shown.
+
+| Key          | Action                      | Key         | Action                  |
+|--------------|-----------------------------|-------------|-------------------------|
+| Space        | Play / pause                | Ctrl+O      | Open a file             |
+| Left / Right | Previous / next frame       | Ctrl+W      | Close it                |
+| Home / End   | First / last frame          | F11, Escape | Fullscreen, leave it    |
+|              |                             | Ctrl+Q      | Quit                    |
+
+The look (colours, sizes, font) is all in `viewer/src/style.c`.
+
+## Inspector (Python viewer)
+
 A viewer app written by Claude Sonnet 5.5 in Python lets you inspect H.264 stream within this decoder's scope
 in an intuitive UI.
 Below is a screenshot of the app in use with numbered callouts explaining how to use the app.  
@@ -163,13 +190,14 @@ See ```undo264 --help``` to view command-line options.
 | Preset            | Platform | Build type       | Purpose                                                              |
 |-------------------|----------|------------------|----------------------------------------------------------------------|
 | `release`         | Unix     | Release (`-O3`)  | Normal use                                                           |
+| `viewer`          | Unix     | Release (`-O3`)  | `release` with the new viewer                                        |
 | `debug`           | Unix     | Debug (`-O0 -g3`)| Development and debugging                                            |
 | `debug_sanitize`  | Unix     | Debug            | Bug hunting with sanitizers: ASan + UBSan by default (much slower)   |
 | `replay_targets`  | Linux    | Debug            | Builds `replay_asan`, `replay_ubsan` and `replay_msan` with Clang    |
 | `win-release`     | Windows  | Release (`-O3`)  | Normal use with MinGW GCC/Clang, copies the runtime DLLs             |
 | `win-debug`       | Windows  | Debug            | Development with MinGW GCC/Clang, copies the runtime DLLs            |
 
-Build presets with the same names exist for `release`, `debug`, `debug_sanitize`, `replay_targets`, `win-release` and `win-debug`.
+Build presets with the same names exist for `release`, `viewer`, `debug`, `debug_sanitize`, `replay_targets`, `win-release` and `win-debug`.
 `ctest --preset <name>` runs the unit tests with any of them but `replay_targets`.
 
 The `release` and `win-release` presets use `-march=native`, so the binary is tuned to the machine that built it and may crash
@@ -200,6 +228,7 @@ Pass with `-D<option>=<value>` at configure time.
 | `ENABLE_ASAN`          | `OFF`     | Builds with AddressSanitizer. Cannot be combined with `ENABLE_MSAN`.                                                                                                                                                       |
 | `ENABLE_UBSAN`         | `OFF`     | Builds with UndefinedBehaviorSanitizer.                                                                                                                                                                                    |
 | `ENABLE_MSAN`          | `OFF`     | Builds with MemorySanitizer. Requires Clang on Linux.                                                                                                                                                                      |
+| `BUILD_VIEWER`         | `OFF`     | Builds `undo264_viewer`, see [Viewer](#viewer). Needs SDL3, OpenGL and a C++ compiler, and downloads Dear ImGui (cimgui) at the first configuration, unless `FETCHCONTENT_SOURCE_DIR_CIMGUI` is the directory of a copy.             |
 | `BUILD_TOOLS`          | `ON` \*   | Builds the `gen_rgb_video` and `compare_streams` helper tools.                                                                                                                                                             |
 | `COPY_MINGW_RUNTIME`   | `OFF`     | MinGW only: copies the runtime DLLs next to the executables after building.                                                                                                                                                |
 | `BUILD_FUZZERS`        | `OFF`     | Builds the `fuzz_decoder` AFL++ target (needs `afl-clang-fast` as the C compiler). See [Fuzzing](#fuzzing).                                                                                                                |
