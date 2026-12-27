@@ -86,11 +86,130 @@ TimelineEvent widget_timeline(const char *id, float width, int *value, int last,
 }
 
 
+bool widget_toggle(const char *label, const char *tooltip, bool on) {
+    if (on) {
+        igPushStyleColor_U32(ImGuiCol_Button, packed(style.accent));
+        igPushStyleColor_U32(ImGuiCol_ButtonHovered, packed(style.accent));
+        igPushStyleColor_U32(ImGuiCol_Text, packed(style.accent_text));
+    }
+    const bool clicked = igButton(label, vec2(0, 0));
+    if (on) igPopStyleColor(3);
+    igSetItemTooltip("%s", tooltip);
+    return clicked;
+}
+
+void widget_section(const char *title) {
+    if (igGetCursorPosY() > igGetCursorStartPos().y) igDummy(vec2(0, style_scaled(style.section_spacing)));
+    igPushStyleColor_U32(ImGuiCol_Text, packed(style.text_dim));
+    igSeparatorText(title);
+    igPopStyleColor(1);
+}
+
+void widget_badge(const char *text, Colour background, Colour text_colour) {
+    const ImVec2_c pos       = igGetCursorScreenPos();
+    const ImVec2_c text_size = igCalcTextSize(text, NULL, false, -1);
+    const float    padding   = style_scaled(style.badge_padding);
+    const float    height    = igGetFrameHeight();
+    igDummy(vec2(text_size.x + 2 * padding, height));
+
+    ImDrawList *list = igGetWindowDrawList();
+    ImDrawList_AddRectFilled(list, pos, vec2(pos.x + text_size.x + 2 * padding, pos.y + height), packed(background), height / 2, 0);
+    ImDrawList_AddText_Vec2(list, vec2(pos.x + padding, pos.y + (height - text_size.y) / 2), packed(text_colour), text, NULL);
+}
+
+void widget_legend(const char *label, Colour colour) {
+    const ImVec2_c pos  = igGetCursorScreenPos();
+    const float    size = igGetTextLineHeight();
+    igDummy(vec2(size * 0.7f, size));
+    ImDrawList_AddRectFilled(igGetWindowDrawList(), vec2(pos.x, pos.y + size * 0.15f), vec2(pos.x + size * 0.7f, pos.y + size * 0.85f),
+                             packed(colour), 0, 0);
+    igSameLine(0, size * 0.3f);
+    igPushStyleColor_U32(ImGuiCol_Text, packed(style.text_dim));
+    igTextUnformatted(label, NULL);
+    igPopStyleColor(1);
+}
+
+CellEvent widget_cell(const char *id, const char *text, Colour background, Colour text_colour) {
+    const ImVec2_c pos    = igGetCursorScreenPos();
+    const float    width  = igGetContentRegionAvail().x;
+    const float    height = igGetTextLineHeightWithSpacing();
+    CellEvent event = CELL_NONE;
+    bool hovered = false;
+    if (width <= 0) return event;
+    if (text[0]) {
+        igInvisibleButton(id, vec2(width, height), 0);
+        hovered = igIsItemHovered(0);
+        if (igIsItemClicked(ImGuiMouseButton_Left)) {
+            event = igIsMouseDoubleClicked_Nil(ImGuiMouseButton_Left) ? CELL_DOUBLE_CLICKED : CELL_CLICKED;
+        }
+    } else {
+        igDummy(vec2(width, height));
+    }
+
+    ImDrawList *list = igGetWindowDrawList();
+    const ImVec2_c end  = vec2(pos.x + width, pos.y + height);
+    const ImVec2_c size = igCalcTextSize(text, NULL, false, -1);
+    ImDrawList_AddRectFilled(list, pos, end, packed(background), style_scaled(style.rounding) / 2, 0);
+    if (hovered) ImDrawList_AddRect(list, pos, end, packed(style.accent), style_scaled(style.rounding) / 2, style_scaled(style.border_width), 0);
+    ImDrawList_PushClipRect(list, pos, end, true);
+    ImDrawList_AddText_Vec2(list, vec2(pos.x + (width - size.x) / 2, pos.y + (height - size.y) / 2), packed(text_colour), text, NULL);
+    ImDrawList_PopClipRect(list);
+    return event;
+}
+
+bool widget_block_map(const char *id, float size, const MapBlock *blocks, int count, int *selected) {
+    const ImVec2_c pos = igGetCursorScreenPos();
+    const bool clicked = igInvisibleButton(id, vec2(size, size), 0);
+    const float x = (igGetMousePos().x - pos.x) / size, y = (igGetMousePos().y - pos.y) / size;
+    bool changed = false;
+
+    ImDrawList *list = igGetWindowDrawList();
+    const float line = style_scaled(style.border_width);
+    ImDrawList_AddRectFilled(list, pos, vec2(pos.x + size, pos.y + size), packed(style.map_background), 0, 0);
+    for (int i = 0; i < count; i++) {
+        const MapBlock *b = &blocks[i];
+        if (clicked && x >= b->x && y >= b->y && x < b->x + b->width && y < b->y + b->height) {
+            *selected = i;
+            changed   = true;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        const MapBlock *b = &blocks[i];
+        const ImVec2_c start = vec2(pos.x + b->x * size, pos.y + b->y * size);
+        const ImVec2_c end   = vec2(start.x + b->width * size, start.y + b->height * size);
+        ImDrawList_AddRectFilled(list, start, end, packed(i == *selected ? style.map_selected : style.map_block), 0, 0);
+        ImDrawList_AddRect(list, start, end, packed(style.map_border), 0, line, 0);
+        if (!b->has_direction) continue;
+
+        const ImVec2_c middle = vec2((start.x + end.x) / 2, (start.y + end.y) / 2);
+        const float length = (b->width < b->height ? b->width : b->height) * size * 0.35f;
+        if (b->dx == 0 && b->dy == 0) {
+            ImDrawList_AddCircleFilled(list, middle, 3 * line, packed(style.map_direction), 0);
+        } else {
+            ImDrawList_AddCircleFilled(list, middle, 2 * line, packed(style.map_direction), 0);
+            ImDrawList_AddLine(list, middle, vec2(middle.x + b->dx * length, middle.y + b->dy * length), packed(style.map_direction), 2 * line);
+        }
+    }
+    ImDrawList_AddRect(list, pos, vec2(pos.x + size, pos.y + size), packed(style.map_border), 0, line, 0);
+    return changed;
+}
+
+
 void widget_text(const char *text, Colour colour) {
     igAlignTextToFramePadding();
     igPushStyleColor_U32(ImGuiCol_Text, packed(colour));
     igTextUnformatted(text, NULL);
     igPopStyleColor(1);
+}
+
+bool widget_begin_dialog(const char *title, bool *open, bool fit) {
+    const ImGuiViewport *main = igGetMainViewport();
+    igSetNextWindowPos(vec2(main->Pos.x + main->Size.x / 2, main->Pos.y + main->Size.y / 2), ImGuiCond_FirstUseEver, vec2(0.5f, 0.5f));
+    if (!fit) igSetNextWindowSize(vec2(style_scaled(style.dialog_width), style_scaled(style.dialog_height)), ImGuiCond_FirstUseEver);
+    igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize, style.border_width);
+    const bool visible = igBegin(title, open, ImGuiWindowFlags_NoDocking | (fit ? ImGuiWindowFlags_AlwaysAutoResize : 0));
+    igPopStyleVar(1);
+    return visible;
 }
 
 void widget_message(float x, float y, float width, float height, const char *title, Colour title_colour, const char *text) {

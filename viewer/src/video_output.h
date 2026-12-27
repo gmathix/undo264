@@ -8,14 +8,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "geometry.h"
 #include "undo264.h"
 
 typedef struct VideoOutput VideoOutput;
-
-/* in pixels of the framebuffer, y going down from its top */
-typedef struct VideoRect {
-    int x, y, width, height;
-} VideoRect ;
 
 typedef enum VideoMode {
     VIDEO_BASE_VIEW,
@@ -36,6 +32,9 @@ typedef struct VideoOptions {
      * left, half of it each. What is at the same place in both is seen at the distance of the screen. It is for the streams of
      * parallel cameras, which have everything in front of it. The edge that a view leaves is black */
     int shift;
+
+    /* zoomed in: every sample is a rectangle, instead of being blended with the next ones */
+    bool sharp;
 } VideoOptions ;
 
 /* NULL if it failed, and error tells why */
@@ -46,10 +45,7 @@ void video_output_destroy(VideoOutput **vo);
 void video_output_set_pictures(VideoOutput *vo, const Undo264Picture *base, const Undo264Picture *other, const Undo264VUI *vui);
 void video_output_clear(VideoOutput *vo);   // no picture
 
-/* the biggest rectangle with the shape of the picture (its sample aspect ratio included) that fits in area */
-VideoRect video_output_fit(const VideoOutput *vo, VideoRect area);
-
-/* draws the whole picture in rect */
-void video_output_draw(VideoOutput *vo, VideoRect rect, int framebuffer_height, const VideoOptions *options);
+/* draws the whole picture in rect, but only the part that is in area */
+void video_output_draw(VideoOutput *vo, VideoRect area, VideoRect rect, int framebuffer_height, const VideoOptions *options);
 
 #endif // VIEWER_VIDEO_OUTPUT_H

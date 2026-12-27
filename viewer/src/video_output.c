@@ -16,22 +16,22 @@ struct VideoOutput {
     GLuint textures[NUM_TEXTURES]; // Y, Cb, Cr of the base view, then of the other one
     int    widths[NUM_TEXTURES], heights[NUM_TEXTURES];
 
-    GLint u_matrix, u_offset, u_chroma_shift, u_mode, u_swap_eyes, u_shift, u_framebuffer_height;
+    GLint u_matrix, u_offset, u_chroma_shift, u_mode, u_swap_eyes, u_shift, u_framebuffer_height, u_rect, u_sharp;
 
     int    num_views;              // 0: no picture, 1: only the base view, 2
-    double aspect;                 // width / height on the screen
     ColourConversion conversion;
     float  chroma_shift[2];        // in texture coordinates
 };
 
 
-/* a rectangle that covers the viewport */
 static const char *const VERTEX_SHADER =
     "#version 330 core\n"
+    "uniform vec4 rect;\n"  /* left, top, width, height, as fractions of the viewport */
     "out vec2 pos;\n"
     "void main() {\n"
     "    pos = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
-    "    gl_Position = vec4(2.0*pos.x - 1.0, 1.0 - 2.0*pos.y, 0.0, 1.0);\n"
+    "    vec2 p = rect.xy + pos * rect.zw;\n"
+    "    gl_Position = vec4(2.0*p.x - 1.0, 1.0 - 2.0*p.y, 0.0, 1.0);\n"
     "}\n";
 
 _Static_assert(VIDEO_ROW_INTERLEAVED == 1 && VIDEO_BLEND == 2, "the fragment shader has these values");
@@ -48,15 +48,20 @@ static const char *const FRAGMENT_SHADER =
     "uniform int swap_eyes;\n"
     "uniform vec2 shift;\n"  /* of the base view and of the other one, to the right */
     "uniform int framebuffer_height;\n"
+    "uniform int sharp;\n"
+    "vec2 sample_at(vec2 p) {\n"  /* the middle of the sample if sharp */
+    "    vec2 size = vec2(textureSize(planes[0], 0));\n"
+    "    return sharp != 0 ? (floor(p * size) + 0.5) / size : p;\n"
+    "}\n"
     "vec3 base_view() {\n"
-    "    vec2 p = pos - vec2(shift.x, 0.0);\n"
+    "    vec2 p = sample_at(pos - vec2(shift.x, 0.0));\n"
     "    if (p.x < 0.0 || p.x > 1.0) return offset;\n"  /* black */
     "    return vec3(textureLod(planes[0], p, 0.0).r,\n"
     "                textureLod(planes[1], p + chroma_shift, 0.0).r,\n"
     "                textureLod(planes[2], p + chroma_shift, 0.0).r);\n"
     "}\n"
     "vec3 other_view() {\n"
-    "    vec2 p = pos - vec2(shift.y, 0.0);\n"
+    "    vec2 p = sample_at(pos - vec2(shift.y, 0.0));\n"
     "    if (p.x < 0.0 || p.x > 1.0) return offset;\n"
     "    return vec3(textureLod(planes[3], p, 0.0).r,\n"
     "                textureLod(planes[4], p + chroma_shift, 0.0).r,\n"
@@ -76,43 +81,6 @@ static const char *const FRAGMENT_SHADER =
     "}\n";
 
 
-static GLuint compile_shader(GLenum type, const char *source, char *error, size_t error_size) {
-    const GLuint shader = gl.CreateShader(type);
-    gl.ShaderSource(shader, 1, &source, NULL);
-    gl.CompileShader(shader);
-
-    GLint ok;
-    gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (ok) return shader;
-    gl.GetShaderInfoLog(shader, (GLsizei)error_size, NULL, error);
-    gl.DeleteShader(shader);
-    return 0;
-}
-
-static GLuint link_program(char *error, size_t error_size) {
-    const GLuint vertex   = compile_shader(GL_VERTEX_SHADER, VERTEX_SHADER, error, error_size);
-    const GLuint fragment = vertex ? compile_shader(GL_FRAGMENT_SHADER, FRAGMENT_SHADER, error, error_size) : 0;
-    GLuint program = 0;
-    if (fragment) {
-        program = gl.CreateProgram();
-        gl.AttachShader(program, vertex);
-        gl.AttachShader(program, fragment);
-        gl.LinkProgram(program);
-
-        GLint ok;
-        gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            gl.GetProgramInfoLog(program, (GLsizei)error_size, NULL, error);
-            gl.DeleteProgram(program);
-            program = 0;
-        }
-    }
-    gl.DeleteShader(vertex);
-    gl.DeleteShader(fragment);
-    return program;
-}
-
-
 VideoOutput *video_output_create(char *error, size_t error_size) {
     if (!gl_load()) {
         snprintf(error, error_size, "OpenGL 3.3 is not supported");
@@ -123,7 +91,7 @@ VideoOutput *video_output_create(char *error, size_t error_size) {
         snprintf(error, error_size, "out of memory");
         return NULL;
     }
-    if (!(vo->program = link_program(error, error_size))) {
+    if (!(vo->program = gl_link_program(VERTEX_SHADER, FRAGMENT_SHADER, error, error_size))) {
         free(vo);
         return NULL;
     }
@@ -135,6 +103,8 @@ VideoOutput *video_output_create(char *error, size_t error_size) {
     vo->u_swap_eyes    = gl.GetUniformLocation(vo->program, "swap_eyes");
     vo->u_shift        = gl.GetUniformLocation(vo->program, "shift");
     vo->u_framebuffer_height = gl.GetUniformLocation(vo->program, "framebuffer_height");
+    vo->u_rect         = gl.GetUniformLocation(vo->program, "rect");
+    vo->u_sharp        = gl.GetUniformLocation(vo->program, "sharp");
     gl.UseProgram(vo->program);
     for (int i = 0; i < NUM_TEXTURES; i++) {
         char name[32];
@@ -199,31 +169,16 @@ void video_output_set_pictures(VideoOutput *vo, const Undo264Picture *base, cons
     colour_get_chroma_shift(vui, vo->chroma_shift);
     vo->chroma_shift[0] /= (float)pic->width_c;
     vo->chroma_shift[1] /= (float)pic->height_c;
-    vo->aspect = (double)pic->width_y * vui->sar_width / ((double)pic->height_y * vui->sar_height);
 }
 
 void video_output_clear(VideoOutput *vo) {
     vo->num_views = 0;
 }
 
-VideoRect video_output_fit(const VideoOutput *vo, VideoRect area) {
-    if (vo->num_views == 0 || area.width <= 0 || area.height <= 0) return area;
+void video_output_draw(VideoOutput *vo, VideoRect area, VideoRect rect, int framebuffer_height, const VideoOptions *options) {
+    if (vo->num_views == 0 || area.width <= 0 || area.height <= 0) return;
 
-    int width  = area.width;
-    int height = (int)(width / vo->aspect + 0.5);
-    if (height > area.height) {
-        height = area.height;
-        width  = (int)(height * vo->aspect + 0.5);
-    }
-    if (width  < 1) width  = 1;
-    if (height < 1) height = 1;
-    return (VideoRect) { area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height };
-}
-
-void video_output_draw(VideoOutput *vo, VideoRect rect, int framebuffer_height, const VideoOptions *options) {
-    if (vo->num_views == 0 || rect.width <= 0 || rect.height <= 0) return;
-
-    glViewport(rect.x, framebuffer_height - rect.y - rect.height, rect.width, rect.height);
+    glViewport(area.x, framebuffer_height - area.y - area.height, area.width, area.height);
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
 
@@ -238,6 +193,10 @@ void video_output_draw(VideoOutput *vo, VideoRect rect, int framebuffer_height, 
     gl.Uniform1i(vo->u_mode, (GLint)options->mode);
     gl.Uniform1i(vo->u_swap_eyes, options->swap_eyes);
     gl.Uniform1i(vo->u_framebuffer_height, framebuffer_height);
+    gl.Uniform1i(vo->u_sharp, options->sharp);
+    const float area_width = (float)area.width, area_height = (float)area.height;
+    gl.Uniform4f(vo->u_rect, (float)(rect.x - area.x) / area_width, (float)(rect.y - area.y) / area_height,
+                 (float)rect.width / area_width, (float)rect.height / area_height);
     for (int i = 0; i < NUM_TEXTURES; i++) {
         gl.ActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, vo->textures[i < 3 * vo->num_views ? i : i - 3]);

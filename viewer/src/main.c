@@ -62,7 +62,7 @@ static void run(App *app) {
         const VideoRect area = gui_update(app);
         gui_clear();
         app_draw_video(app, area, height);
-        gui_draw();
+        gui_draw(app, height);
         SDL_GL_SwapWindow(app->window);
         if (!vsync) SDL_Delay(NO_VSYNC_DELAY_MS);
     }

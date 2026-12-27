@@ -103,10 +103,10 @@ allowing runtime dispatch with CPU features detection.
 
 # Viewer
 
-The viewer is being rewritten in C, to play streams while undo264 decodes them. For now there are two of them: the new
-one is a player, and the Python one below is still the one that inspects macroblocks.
+The viewer plays streams while undo264 decodes them, and has an inspector that shows how each macroblock is coded. It was
+rewritten in C; the [first one](#python-viewer), in Python, is still there.
 
-## Player (new viewer)
+## Player
 
 ```shell
 cmake --preset viewer              # needs SDL3, OpenGL 3.3 and a C++ compiler. Downloads Dear ImGui
@@ -141,9 +141,35 @@ are too far apart for a comfortable 3D picture with any shift, `MVCRP_1` to `MVC
 
 When a stream has more than two views, the base view is shown with the one whose `view_id` is the closest.
 
-The look (colours, sizes, font) is all in `viewer/src/style.c`.
+The look (colours, sizes, font) is all in `viewer/src/style.c`, with three themes (View > Theme).
 
-## Inspector (Python viewer)
+## Inspector
+
+I opens it, at any time and even while playing. Nothing has to be dumped to a file first.
+
+- **Stream info**: the SPS, the PPS, the frame header and the slice headers of the frame, then its reference pictures: the DPB and
+  the lists L0 / L1, numbered in decoding order. Click a reference to highlight the blocks that are predicted from it, double-click
+  to see its header and go to it (a button then goes back to the frame you came from).
+- **Macroblock**: type, QP, CBP, the partitions (click one), and its intra modes or its motion vectors, in quarter-pel and in pixels.
+  The boxes under it highlight macroblocks by type over the whole frame.
+- **Over the picture**: macroblock grid, slice boundaries and motion vectors, red for L0 and blue for L1. The slider shortens the
+  longest vectors. What is selected always shows its vectors, and the directions of its intra modes in green.
+- **MVC**: any view can be inspected, choose it at the top of the stream info. The blocks that are predicted from another view
+  show it as their reference ("view 0").
+
+| Key               | Action                                    | Mouse                   | Action                         |
+|-------------------|-------------------------------------------|-------------------------|--------------------------------|
+| I                 | Open or close the inspector               | Click                   | Select a macroblock            |
+| G / S / M         | Grid / slices / motion vectors            | Click again             | Select one of its partitions   |
+| Shift+Left, Right | Held: see the L0 / L1 reference in place  | Drag                    | Select several macroblocks     |
+| F / 1             | Fit to the window / actual size           | Ctrl+wheel              | Zoom                           |
+| Up / Down         | Scroll                                    | Wheel, middle drag      | Move the picture               |
+| Ctrl+1, 2         | Show or hide each panel                   |                         |                                |
+| Escape            | Clear the selection                       | F1                      | All the controls               |
+
+The inspector is not shown in fullscreen. The panels can be moved; their layout and the theme are saved from one run to the next.
+
+## Python viewer
 
 A viewer app written by Claude Sonnet 5.5 in Python lets you inspect H.264 stream within this decoder's scope
 in an intuitive UI.
@@ -205,7 +231,7 @@ See ```undo264 --help``` to view command-line options.
 | Preset            | Platform | Build type       | Purpose                                                              |
 |-------------------|----------|------------------|----------------------------------------------------------------------|
 | `release`         | Unix     | Release (`-O3`)  | Normal use                                                           |
-| `viewer`          | Unix     | Release (`-O3`)  | `release` with the new viewer                                        |
+| `viewer`          | Unix     | Release (`-O3`)  | `release` with the viewer                                            |
 | `debug`           | Unix     | Debug (`-O0 -g3`)| Development and debugging                                            |
 | `debug_sanitize`  | Unix     | Debug            | Bug hunting with sanitizers: ASan + UBSan by default (much slower)   |
 | `replay_targets`  | Linux    | Debug            | Builds `replay_asan`, `replay_ubsan` and `replay_msan` with Clang    |
@@ -355,7 +381,7 @@ undo264_free(&dec);
 - `info.vui` tells how the frames are meant to be displayed: frame rate, sample aspect ratio, colour matrix and range.
 - With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_info()` tells how each picture was coded:
   parameter sets, slice headers, DPB, and arrays with the type, QP, prediction modes, motion vectors and references of the
-  macroblocks. `undo264_get_picture_dump()` returns the same in JSON, which is what the viewer uses.
+  macroblocks. `undo264_get_picture_dump()` returns the same in JSON, which is what the Python viewer uses.
 
 `src/main.c` is a complete example: the command line decoder only uses this API.
 

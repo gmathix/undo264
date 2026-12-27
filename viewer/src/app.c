@@ -6,9 +6,15 @@
 
 #define WINDOW_TITLE "undo264 viewer"
 
+static const Undo264PictureRef NO_REFERENCE = { -1, -1 };
+
 
 bool app_init(App *app, SDL_Window *window) {
-    *app = (App) { .window = window, .status.speed = 1, .other_view_id = -1 };
+    *app = (App) {
+        .window = window, .status.speed = 1, .other_view_id = -1, .inspected_view_id = APP_BASE_VIEW, .return_to = -1, .peek = -1,
+        .reference = NO_REFERENCE, .reference_number = -1, .viewport.fit = true, .overlays.lists = { true, true },
+    };
+    inspector_init(&app->inspector);
 
     char error[1024];
     app->video = video_output_create(error, sizeof(error));
@@ -18,13 +24,24 @@ bool app_init(App *app, SDL_Window *window) {
     return app->open_event != 0;
 }
 
-static void forget_picture(App *app) {
-    app->has_picture = false;
-    video_output_clear(app->video);
+static void release_frame(App *app, const Frame **frame) {
+    if (*frame) player_release_frame(app->player, *frame);
+    *frame = NULL;
 }
 
 void app_close_file(App *app) {
+    const unsigned kinds = app->inspector.kinds;
+    inspector_init(&app->inspector);
+    inspector_set_kinds(&app->inspector, kinds);
+    app_close_reference(app);
+    release_frame(app, &app->frame);
     player_close(&app->player);
+    app->inspecting   = false;
+    app->num_view_ids = 0;
+    app->inspected_view_id = APP_BASE_VIEW;
+    app->return_to    = -1;
+    app->drawn_serial = 0;
+    video_output_clear(app->video);
     SDL_free(app->path);
     app->path = NULL;
     app->file_name = NULL;
@@ -32,7 +49,6 @@ void app_close_file(App *app) {
     app->status = (PlayerStatus) { .speed = 1 };
     app->shift = 0;
     app->other_view_id = -1;
-    forget_picture(app);
     SDL_SetWindowTitle(app->window, WINDOW_TITLE);
 }
 
@@ -105,7 +121,7 @@ void app_toggle_play(App *app) {
 void app_step(App *app, int delta, bool repeated) {
     if (!app->player) return;
     /* a held key goes at the speed of the decoder */
-    if (repeated && app->shown_number != app->status.position) return;
+    if (repeated && (!app->frame || app->frame->number != app->status.position)) return;
     player_step(app->player, delta);
 }
 
@@ -132,9 +148,14 @@ void app_toggle_fullscreen(App *app) {
     SDL_SetWindowFullscreen(app->window, !app->fullscreen);
 }
 
+static void update_views(App *app) {
+    const bool inspected = app->inspector_open && app->inspected_view_id != APP_BASE_VIEW;
+    if (app->player) player_set_all_views(app->player, app->output != VIDEO_BASE_VIEW || inspected);
+}
+
 void app_set_output(App *app, VideoMode output) {
     app->output = output;
-    if (app->player) player_set_all_views(app->player, output != VIDEO_BASE_VIEW);
+    update_views(app);
 }
 
 void app_next_output(App *app) {
@@ -146,7 +167,7 @@ void app_toggle_swap_eyes(App *app) {
 }
 
 int app_max_shift(const App *app) {
-    return app->has_picture ? app->shown_info.width / 5 : 0;
+    return app->frame ? app->frame->info.width / 5 : 0;
 }
 
 void app_set_shift(App *app, int shift) {
@@ -155,9 +176,54 @@ void app_set_shift(App *app, int shift) {
 }
 
 void app_step_shift(App *app, int direction) {
-    if (app->shown_output == VIDEO_BASE_VIEW) return;
-    const int step = app->shown_info.width / 320;
+    if (app->shown_output == VIDEO_BASE_VIEW || !app->frame) return;
+    const int step = app->frame->info.width / 320;
     app_set_shift(app, app->shift + direction * (step > 0 ? step : 1));
+}
+
+void app_toggle_inspector(App *app) {
+    app->inspector_open = !app->inspector_open;
+    update_views(app);
+}
+
+void app_inspect_view(App *app, int view_id) {
+    app->inspected_view_id = view_id;
+    update_views(app);
+}
+
+void app_peek(App *app, int list) {
+    if (list >= 0 && app->peek < 0 && app->player) player_set_playing(app->player, false);
+    app->peek = list;
+}
+
+void app_open_reference(App *app, Undo264PictureRef reference) {
+    app_close_reference(app);
+    app->reference = reference;
+}
+
+void app_close_reference(App *app) {
+    app->reference         = NO_REFERENCE;
+    app->reference_number  = -1;
+    app->reference_picture = NULL;
+    app->reference_info    = NULL;
+    release_frame(app, &app->reference_frame);
+}
+
+static void jump(App *app, int number) {
+    player_set_playing(app->player, false);
+    app_seek(app, number);
+}
+
+void app_jump_to_reference(App *app) {
+    if (!app->player || app->reference_number < 0) return;
+    if (app->return_to < 0) app->return_to = app->status.position;  // several jumps in a row: back to the first frame
+    jump(app, app->reference_number);
+}
+
+void app_return(App *app) {
+    if (!app->player || app->return_to < 0) return;
+    jump(app, app->return_to);
+    app->return_to = -1;
 }
 
 void app_quit(App *app) {
@@ -200,7 +266,7 @@ static bool covers_screen(const App *app) {
 static void choose_output(App *app) {
     app->shown_output = VIDEO_BASE_VIEW;
     app->output_issue = NULL;
-    if (!app->status.multiview) return;
+    if (!app->status.multiview || app->inspecting) return;
 
     if (app->output == VIDEO_ROW_INTERLEAVED && !app->fullscreen) {
         app->output_issue = "row-interleaved: only in fullscreen (F11)";
@@ -214,21 +280,94 @@ static void choose_output(App *app) {
 /* The view to show with the base one: the closest camera. The order of the views in the stream is the one of their
  * dependencies, the cameras can be in any other. view_id does not have to be the position of the camera, but it is in
  * practice. The choice must not depend on the views that are missing from one frame, so it is kept */
-static const Undo264Picture *choose_other_view(App *app, const Frame *frame) {
-    const uint16_t *ids = frame->info.view_id;
-    const Undo264Picture *other = NULL;
-    for (int v = 1; v < frame->info.num_views; v++) {
-        if (app->other_view_id < 0 || SDL_abs(ids[v] - ids[0]) < SDL_abs(app->other_view_id - ids[0])) {
-            app->other_view_id = ids[v];
+static void learn_views(App *app, const Undo264FrameInfo *info) {
+    for (int v = 0; v < info->num_views; v++) {
+        const int id = info->view_id[v], base = info->view_id[0];
+        if (v > 0 && (app->other_view_id < 0 || SDL_abs(id - base) < SDL_abs(app->other_view_id - base))) app->other_view_id = id;
+
+        int known = 0;
+        while (known < app->num_view_ids && app->view_ids[known] != id) known++;
+        if (known == app->num_view_ids && known < UNDO264_MAX_VIEWS) app->view_ids[app->num_view_ids++] = (uint16_t)id;
+    }
+    if (app->inspected_view_id == APP_OTHER_VIEW && app->other_view_id >= 0) app->inspected_view_id = app->other_view_id;
+}
+
+/* position of a view in a frame, -1 if it is missing */
+static int find_view_id(const Frame *frame, int view_id) {
+    for (int v = 0; v < frame->info.num_views; v++) {
+        if (frame->info.view_id[v] == view_id) return v;
+    }
+    return -1;
+}
+
+/* the frame that has a picture and the position of the picture in it. NULL if it is not decoded. It has to be released */
+static const Frame *acquire_reference(App *app, Undo264PictureRef ref, int *view) {
+    const Frame *frame = player_acquire_frame_at(app->player, player_find_frame(app->player, ref));
+    for (int v = 0; frame && v < frame->info.num_views; v++) {
+        if (frame->views[v].view_idx == ref.view_idx) {
+            *view = v;
+            return frame;
         }
     }
-    for (int v = 1; v < frame->info.num_views; v++) {
-        if (ids[v] == app->other_view_id) other = &frame->views[v];
+    release_frame(app, &frame);
+    return NULL;
+}
+
+/* the references that are about to be asked for, or are: they have to stay decoded, wherever they are in the stream */
+static void update_references(App *app) {
+    int frames[PLAYER_MAX_KEPT], count = 0;
+    Motion m;
+    for (int l = 0; l < 2 && !app->status.playing; l++) {
+        if (inspector_motion(&app->inspector, l, &m)) frames[count++] = player_find_frame(app->player, m.ref);
     }
-    return other;
+    if (app->reference.decode_idx >= 0) {
+        app->reference_number = player_find_frame(app->player, app->reference);
+        frames[count++] = app->reference_number;
+        if (!app->reference_frame) {
+            int view;
+            app->reference_frame = acquire_reference(app, app->reference, &view);
+            if (app->reference_frame) {
+                app->reference_picture = &app->reference_frame->views[view];
+                app->reference_info    = app->reference_frame->picture_info[view];
+            }
+        }
+    }
+    player_keep_frames(app->player, frames, count);
+}
+
+/* gives the pictures to the video output if it does not have them yet. view and other are positions in the frame */
+static void show(App *app, const Frame *frame, int view, int other) {
+    if (app->drawn_serial == frame->serial && app->drawn_view == view && app->drawn_other_view == other) return;
+    video_output_set_pictures(app->video, &frame->views[view], other >= 0 ? &frame->views[other] : NULL, &frame->info.vui);
+    app->drawn_serial     = frame->serial;
+    app->drawn_view       = view;
+    app->drawn_other_view = other;
+}
+
+/* shows the reference that is asked for. False if there is none */
+static bool show_reference(App *app) {
+    const Inspector *ins = &app->inspector;
+    Motion m;
+    if (app->peek < 0) return false;
+    /* the first key also shows the only reference of a partition, when it is in list 1 */
+    if (!inspector_motion(ins, app->peek, &m) && (app->peek == 1 || !inspector_motion(ins, 1, &m))) return false;
+
+    int view;
+    const Frame *frame = acquire_reference(app, m.ref, &view);
+    if (!frame) return false;
+    show(app, frame, view, -1);
+    release_frame(app, &frame);
+
+    const Partition *p = inspector_partition(ins);
+    app->peeked_block = (Shape) {
+        (float)(ins->selection.x * 16 + p->x) + (float)m.mv[0] / 4, (float)(ins->selection.y * 16 + p->y) + (float)m.mv[1] / 4,
+        (float)p->width, (float)p->height,
+    };
+    return true;
 }
 
 void app_update(App *app, double elapsed) {
+    app->inspecting = app->inspector_open && !app->fullscreen && app->frame;
     choose_output(app);
     if (!app->player) return;
 
@@ -236,16 +375,26 @@ void app_update(App *app, double elapsed) {
     player_get_status(app->player, &app->status);
 
     /* until the current frame is decoded, the last one stays */
-    const Frame *frame = player_acquire_frame(app->player);
-    if (!frame) return;
-    if (!app->has_picture || app->shown_serial != frame->serial) {
-        video_output_set_pictures(app->video, &frame->views[0], choose_other_view(app, frame), &frame->info.vui);
-        app->has_picture  = true;
-        app->shown_number = frame->number;
-        app->shown_serial = frame->serial;
-        app->shown_info   = frame->info;
+    const Frame *frame = player_acquire_frame(app->player), *last = app->frame;
+    if (frame) {
+        app->frame = frame;
+        learn_views(app, &frame->info);
+        const Undo264VUI *vui = &frame->info.vui;
+        viewport_set_picture(&app->viewport, frame->info.width, frame->info.height, (double)vui->sar_width / vui->sar_height);
     }
-    player_release_frame(app->player, frame);
+    if (!app->frame) return;
+
+    int view = app->inspecting ? find_view_id(app->frame, app->inspected_view_id) : 0;
+    if (view < 0) view = 0;
+    const Undo264Picture *picture = app->inspecting ? &app->frame->views[view] : NULL;
+    if (app->inspector.picture != picture) {
+        inspector_set_picture(&app->inspector, picture, picture ? app->frame->picture_info[view] : NULL);
+    }
+    if (frame) release_frame(app, &last);  // not before the inspector has the new one
+
+    update_references(app);
+    app->peeking = show_reference(app);
+    if (!app->peeking) show(app, app->frame, view, app->inspecting ? -1 : find_view_id(app->frame, app->other_view_id));
 }
 
 bool app_is_busy(const App *app) {
@@ -253,6 +402,10 @@ bool app_is_busy(const App *app) {
 }
 
 void app_draw_video(App *app, VideoRect area, int framebuffer_height) {
-    const VideoOptions options = { .mode = app->shown_output, .swap_eyes = app->swap_eyes, .shift = app->shift };
-    video_output_draw(app->video, video_output_fit(app->video, area), framebuffer_height, &options);
+    viewport_set_area(&app->viewport, area);
+    const VideoOptions options = {
+        .mode = app->shown_output, .swap_eyes = app->swap_eyes, .shift = app->shift,
+        .sharp = (app->inspecting || !app->viewport.fit) && viewport_scale(&app->viewport) > 1,
+    };
+    video_output_draw(app->video, area, viewport_rect(&app->viewport), framebuffer_height, &options);
 }

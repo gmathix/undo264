@@ -16,8 +16,9 @@ void gui_handle_event(const SDL_Event *event);
 /* the controls of this frame. Returns the area that is left for the video */
 VideoRect gui_update(App *app);
 
-/* draws them over what is already in the framebuffer. gui_clear() fills it with the background of the video */
+/* gui_clear() fills the framebuffer with the background of the video, gui_draw() draws the overlays of the inspector then the
+ * controls over the video */
 void gui_clear(void);
-void gui_draw(void);
+void gui_draw(const App *app, int framebuffer_height);
 
 #endif // VIEWER_GUI_H

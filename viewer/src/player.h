@@ -29,14 +29,18 @@ typedef struct Frame {
     int number;
     Undo264FrameInfo info;                     // its output_idx counts from the last seek, use number
     Undo264Picture   views[UNDO264_MAX_VIEWS]; // info.num_views of them, base view first
+    const Undo264PictureInfo *picture_info[UNDO264_MAX_VIEWS];  // of each view, how it was coded
+
+    /* Every decode_idx, of the views and of the references in their picture_info, counts from the start of the stream.
+     * player_find_frame() gives the frame it belongs to. The DPB of the IDR pictures is empty */
 
     unsigned serial;                           // different for every frame a player decodes, even with the same number
 
     /* for player.c */
     bool     all_views;                        // it has every view that the stream has for it
     int      refs;
-    size_t   size;
-    uint8_t *samples;
+    size_t   size, capacity;
+    uint8_t *data;                             // the picture_info, then the samples
 } Frame ;
 
 typedef struct PlayerStatus {
@@ -79,6 +83,15 @@ void player_set_fps(Player *p, double fps);         // instead of the frame rate
  * frames can go on having all their views for some time */
 void player_set_all_views(Player *p, bool all_views);
 
+/* the number of the frame that has a given picture, -1 if it did not come out of the decoder yet. The pictures that a frame is
+ * predicted from are decoded before it, but some of them come out after it */
+int player_find_frame(Player *p, Undo264PictureRef picture);
+
+/* frames to have in the cache besides those around the position, at most PLAYER_MAX_KEPT of them, instead of the ones of the last
+ * call. They are decoded if they have to, after the ones that are about to be shown */
+enum { PLAYER_MAX_KEPT = 4 };
+void player_keep_frames(Player *p, const int *numbers, int count);
+
 /* moves the position when it is playing. elapsed is the time since the last call, in seconds */
 void player_update(Player *p, double elapsed);
 
@@ -86,6 +99,7 @@ void player_get_status(Player *p, PlayerStatus *status);
 
 /* the current frame, NULL if it is not decoded yet. Its content does not change, and it must be released */
 const Frame *player_acquire_frame(Player *p);
+const Frame *player_acquire_frame_at(Player *p, int number);  // any other one
 void player_release_frame(Player *p, const Frame *frame);
 
 #endif // VIEWER_PLAYER_H

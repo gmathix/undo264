@@ -37,25 +37,26 @@ target_link_libraries(undo264_imgui PUBLIC SDL3::SDL3 PRIVATE ${CMAKE_DL_LIBS})
 
 # ---- Viewer ----------------------------------------------------------------------
 # what does not need a window
-add_library(undo264_player STATIC src/colour.c src/player.c src/stream.c)
+add_library(undo264_player STATIC
+        src/colour.c src/geometry.c src/inspector.c src/macroblocks.c src/player.c src/stream.c src/viewport.c)
 undo264_set_flags(undo264_player)
 target_include_directories(undo264_player PUBLIC src)
 target_link_libraries(undo264_player PUBLIC undo264_lib SDL3::SDL3)
+if(NOT WIN32)
+    target_link_libraries(undo264_player PUBLIC m)
+endif()
 
 undo264_add_executable(undo264_viewer undo264_player
-        src/app.c src/gl.c src/gui.c src/main.c src/style.c src/video_output.c src/widgets.c)
+        src/app.c src/gl.c src/gui.c src/gui_help.c src/gui_inspector.c src/main.c src/overlays.c src/shapes.c src/style.c
+        src/video_output.c src/widgets.c)
 target_link_libraries(undo264_viewer PRIVATE undo264_imgui OpenGL::GL)
-if(NOT WIN32)
-    target_link_libraries(undo264_viewer PRIVATE m)
-endif()
 set_target_properties(undo264_viewer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
 install(TARGETS undo264_viewer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(BUILD_TESTS)
-    undo264_add_executable(player_test undo264_player tests/player_test.c)
-    target_include_directories(player_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tests)
-    if(NOT WIN32)
-        target_link_libraries(player_test PRIVATE m)
-    endif()
-    add_test(NAME player_test COMMAND player_test)
+    foreach(_test inspector_test player_test)
+        undo264_add_executable(${_test} undo264_player tests/${_test}.c)
+        target_include_directories(${_test} PRIVATE ${PROJECT_SOURCE_DIR}/src/tests)
+        add_test(NAME ${_test} COMMAND ${_test})
+    endforeach()
 endif()

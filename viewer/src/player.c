@@ -18,7 +18,7 @@
 #define FRAMES_LOW 12
 
 #define DEFAULT_CACHE_SIZE ((size_t)512 << 20)
-#define MIN_CACHED_FRAMES (2*FRAMES_AHEAD + 4)
+#define MIN_CACHED_FRAMES (2*FRAMES_AHEAD + 4 + PLAYER_MAX_KEPT)
 #define MAX_CACHED_FRAMES 1024
 #define MAX_POOLED_FRAMES 4
 
@@ -46,6 +46,7 @@ struct Player {
     const uint8_t *nal;            // next NAL unit to decode
     bool draining;                 // no more NAL unit to decode before the next seek, only frames to fetch
     int  run_end;                  // when draining: the frames up to this one will not come out
+    int  run_start;                // access unit that the decoder started from: its decode_idx count from there
 
     /* shared, under the mutex */
     SDL_Thread    *thread;
@@ -67,6 +68,11 @@ struct Player {
     Frame  *pool[MAX_POOLED_FRAMES];        // unused, to not allocate megabytes for every frame
     int     num_pooled;
 
+    int     kept[PLAYER_MAX_KEPT];          // see player_keep_frames()
+    int     num_kept;
+    int    *numbers[UNDO264_MAX_VIEWS];     // per view_idx and decode_idx: number of the frame + 1, 0 if it is not known.
+                                            // NULL for the views that never came out
+
     bool   playing;
     double speed;
     double phase;                  // time since the position moved, in frames
@@ -83,7 +89,7 @@ struct Player {
 
 static void free_frame(Frame *f) {
     if (!f) return;
-    free(f->samples);
+    free(f->data);
     free(f);
 }
 
@@ -93,19 +99,20 @@ static void unref_frame(Player *p, Frame *f) {
     else                                   free_frame(f);
 }
 
-/* a frame with room for size bytes of samples, that belongs to the caller. NULL if out of memory */
+/* a frame with room for size bytes of data, that belongs to the caller. NULL if out of memory */
 static Frame *alloc_frame(Player *p, size_t size) {
     SDL_LockMutex(p->mutex);
     Frame *f = p->num_pooled > 0 ? p->pool[--p->num_pooled] : NULL;
     SDL_UnlockMutex(p->mutex);
 
     if (!f && !(f = calloc(1, sizeof(*f)))) return NULL;
-    if (f->size != size) {
-        free(f->samples);
-        f->samples = malloc(size);
-        f->size    = size;
+    if (f->capacity < size) {
+        free(f->data);
+        f->data     = malloc(size);
+        f->capacity = size;
     }
-    if (!f->samples) {
+    f->size = size;
+    if (!f->data) {
         free_frame(f);
         return NULL;
     }
@@ -115,6 +122,58 @@ static Frame *alloc_frame(Player *p, size_t size) {
 
 static size_t picture_size(const Undo264Picture *pic) {
     return (size_t)pic->width_y * pic->height_y + 2 * (size_t)pic->width_c * pic->height_c;
+}
+
+/* copies size bytes to *dst and moves it after them. When dst is NULL, only counts them in total */
+static void *append(uint8_t *dst, size_t *total, const void *src, size_t size) {
+    uint8_t *copy = dst ? dst + *total : NULL;
+    if (copy && size > 0) memcpy(copy, src, size);
+    *total += (size + 15) & ~(size_t)15;  // whatever comes next is aligned
+    return copy;
+}
+
+static void renumber(int *decode_idx, int first) {
+    if (*decode_idx >= 0) *decode_idx += first;
+}
+
+/* copies the info of a picture and all that it points to in dst, and returns the size it takes. dst can be NULL to only know that.
+ * first is what to add to each decode_idx */
+static size_t copy_picture_info(uint8_t *dst, const Undo264PictureInfo *src, int first) {
+    const size_t mbs = (size_t)src->width_mbs * src->height_mbs;
+    Undo264PictureInfo info = *src;
+    size_t size = 0;
+    append(dst, &size, src, sizeof(*src));
+#define APPEND(field, count) info.field = append(dst, &size, src->field, (count) * sizeof(*src->field))
+    APPEND(sps, src->num_sps);
+    APPEND(pps, src->num_pps);
+    APPEND(slices, src->num_slices);
+    APPEND(slice_idx, mbs);
+    APPEND(mb_type, mbs);
+    APPEND(sub_mb_type, mbs);
+    APPEND(qp, mbs);
+    APPEND(cbp, mbs);
+    APPEND(transform_8x8, mbs);
+    APPEND(intra_modes, mbs);
+    APPEND(intra_chroma_mode, mbs);
+    APPEND(pred_lists, mbs);
+    APPEND(ref_idx, mbs);
+    APPEND(mv, mbs);
+#undef APPEND
+    if (!dst) return size;
+
+    /* What the DPB has when an IDR picture comes is of no use to it, and it is empty after a seek: a frame must not depend on the
+     * way to it */
+    const bool idr = info.num_slices > 0 && info.slices[0].idr;
+    for (int i = 0; i < info.dpb_size; i++) {
+        if (idr) info.dpb[i] = (Undo264DPBSlot) { .decode_idx = -1, .marking = UNDO264_REF_UNUSED };
+        else     renumber(&info.dpb[i].decode_idx, first);
+    }
+    for (int s = 0; s < info.num_slices; s++) {
+        Undo264SliceInfo *slice = (Undo264SliceInfo *)&info.slices[s];
+        for (int i = 0; i < 2 * UNDO264_MAX_REFS; i++) renumber(&slice->ref_list[i / UNDO264_MAX_REFS][i % UNDO264_MAX_REFS].decode_idx, first);
+    }
+    memcpy(dst, &info, sizeof(info));
+    return size;
 }
 
 /* copies the samples to dst without padding, and makes the picture point to them. Returns the end of the copy */
@@ -145,6 +204,13 @@ static int cache_capacity(const Player *p, size_t frame_size) {
     return frames < MIN_CACHED_FRAMES ? MIN_CACHED_FRAMES : frames > MAX_CACHED_FRAMES ? MAX_CACHED_FRAMES : (int)frames;
 }
 
+static bool is_kept(const Player *p, int number) {
+    for (int i = 0; i < p->num_kept; i++) {
+        if (p->kept[i] == number) return true;
+    }
+    return false;
+}
+
 /* i is an index in p->cached */
 static void cache_evict(Player *p, int i) {
     Frame *evicted = p->cached[i];
@@ -162,9 +228,13 @@ static void cache_insert(Player *p, Frame *frame) {
      * more than twice their number */
     const int capacity = cache_capacity(p, frame->size);
     while (p->num_cached > capacity) {
-        int furthest = 0;
-        for (int i = 1; i < p->num_cached; i++) {
-            if (abs(p->cached[i]->number - p->position) > abs(p->cached[furthest]->number - p->position)) furthest = i;
+        int furthest = 0, distance = -1;
+        for (int i = 0; i < p->num_cached; i++) {
+            const int d = abs(p->cached[i]->number - p->position);
+            if (d > distance && !is_kept(p, p->cached[i]->number)) {
+                furthest = i;
+                distance = d;
+            }
         }
         cache_evict(p, furthest);
     }
@@ -208,6 +278,9 @@ static int decoding_goal(const Player *p) {
         if (!p->frames[n]) return n;
         ahead++;
     }
+    for (int i = 0; i < p->num_kept; i++) {
+        if (!p->frames[p->kept[i]] && !p->absent[p->kept[i]]) return p->kept[i];
+    }
     /* They are all there. When some of them were already in the cache, the decoder can be behind: it has to catch up
      * before the end of the cached ones */
     return n < p->stream.num_aus && p->decoding && p->next < n ? n : -1;
@@ -226,6 +299,7 @@ static Undo264Decoder *open_decoder(bool all_views) {
     Undo264Settings settings;
     undo264_default_settings(&settings);
     settings.all_views = all_views;
+    settings.dump_info = true;  // it costs about 1% of the decoding, and decoding a group of pictures again costs seconds
     return undo264_alloc(&settings);
 }
 
@@ -261,6 +335,7 @@ static void jump_to_sync(Player *p, int sync, bool all_views) {
 
     p->nal = p->stream.data + p->stream.aus[sync];
     p->draining = false;
+    p->run_start = sync;
 
     SDL_LockMutex(p->mutex);
     p->decoding = true;
@@ -268,19 +343,31 @@ static void jump_to_sync(Player *p, int sync, bool all_views) {
     SDL_UnlockMutex(p->mutex);
 }
 
+/* remembers that a picture is in a frame. The mutex is locked */
+static void set_frame_of(Player *p, const Undo264Picture *pic, int number) {
+    int **numbers = &p->numbers[pic->view_idx];
+    if (pic->decode_idx < 0 || pic->decode_idx >= p->stream.num_aus) return;
+    if (!*numbers) *numbers = calloc(p->stream.num_aus, sizeof(**numbers));
+    if (*numbers) (*numbers)[pic->decode_idx] = number + 1;
+}
+
 /* gets the frame that the decoder has ready, and puts it in the cache if it is close enough to the position */
 static void take_frame(Player *p, const Undo264FrameInfo *info) {
     const int number = p->next;
     Undo264Picture views[UNDO264_MAX_VIEWS];
+    const Undo264PictureInfo *picture_info[UNDO264_MAX_VIEWS];
     size_t size = 0;
     for (int v = 0; v < info->num_views; v++) {
         undo264_get_frame(p->dec, &views[v]);
-        size += picture_size(&views[v]);
+        views[v].decode_idx += p->run_start;
+        picture_info[v] = undo264_get_picture_info(p->dec);
+        size += picture_size(&views[v]) + copy_picture_info(NULL, picture_info[v], 0);
     }
 
     SDL_LockMutex(p->mutex);
+    for (int v = 0; v < info->num_views; v++) set_frame_of(p, &views[v], number);
     const bool wanted = number < p->stream.num_aus && !p->frames[number]
-                     && p->position - number < cache_capacity(p, size) - FRAMES_AHEAD - 1;
+                     && (p->position - number < cache_capacity(p, size) - FRAMES_AHEAD - 1 - PLAYER_MAX_KEPT || is_kept(p, number));
     SDL_UnlockMutex(p->mutex);
 
     Frame *frame = wanted ? alloc_frame(p, size) : NULL;
@@ -288,7 +375,11 @@ static void take_frame(Player *p, const Undo264FrameInfo *info) {
         frame->number = number;
         frame->info   = *info;
         frame->all_views = p->dec_all_views;
-        uint8_t *dst  = frame->samples;
+        uint8_t *dst  = frame->data;
+        for (int v = 0; v < info->num_views; v++) {
+            frame->picture_info[v] = (const Undo264PictureInfo *)dst;
+            dst += copy_picture_info(dst, picture_info[v], p->run_start);
+        }
         for (int v = 0; v < info->num_views; v++) {
             frame->views[v] = views[v];
             dst = move_picture(&frame->views[v], dst);
@@ -419,6 +510,7 @@ void player_close(Player **player) {
     }
     for (int i = 0; i < p->num_cached; i++) free_frame(p->cached[i]);
     for (int i = 0; i < p->num_pooled; i++) free_frame(p->pool[i]);
+    for (int v = 0; v < UNDO264_MAX_VIEWS; v++) free(p->numbers[v]);
     undo264_free(&p->dec);
     SDL_DestroyCondition(p->wake);
     SDL_DestroyMutex(p->mutex);
@@ -507,6 +599,27 @@ void player_set_all_views(Player *p, bool all_views) {
 }
 
 
+int player_find_frame(Player *p, Undo264PictureRef picture) {
+    if (picture.view_idx < 0 || picture.view_idx >= UNDO264_MAX_VIEWS) return -1;
+    if (picture.decode_idx < 0 || picture.decode_idx >= p->stream.num_aus) return -1;
+    SDL_LockMutex(p->mutex);
+    const int *numbers = p->numbers[picture.view_idx];
+    const int  number  = numbers ? numbers[picture.decode_idx] - 1 : -1;
+    SDL_UnlockMutex(p->mutex);
+    return number < p->stream.num_aus ? number : -1;
+}
+
+void player_keep_frames(Player *p, const int *numbers, int count) {
+    SDL_LockMutex(p->mutex);
+    p->num_kept = 0;
+    for (int i = 0; i < count && p->num_kept < PLAYER_MAX_KEPT; i++) {
+        if (numbers[i] >= 0 && numbers[i] < p->stream.num_aus) p->kept[p->num_kept++] = numbers[i];
+    }
+    if (p->num_kept > 0) SDL_SignalCondition(p->wake);
+    SDL_UnlockMutex(p->mutex);
+}
+
+
 static double current_fps(const Player *p) {
     return p->fps_override > 0 ? p->fps_override : p->stream_fps > 0 ? p->stream_fps : DEFAULT_FPS;
 }
@@ -589,6 +702,15 @@ void player_get_status(Player *p, PlayerStatus *status) {
 const Frame *player_acquire_frame(Player *p) {
     SDL_LockMutex(p->mutex);
     Frame *frame = p->frames[p->position];
+    if (frame) frame->refs++;
+    SDL_UnlockMutex(p->mutex);
+    return frame;
+}
+
+const Frame *player_acquire_frame_at(Player *p, int number) {
+    if (number < 0 || number >= p->stream.num_aus) return NULL;
+    SDL_LockMutex(p->mutex);
+    Frame *frame = p->frames[number];
     if (frame) frame->refs++;
     SDL_UnlockMutex(p->mutex);
     return frame;

@@ -1,6 +1,6 @@
 /*
  * Test of the player and of the colour conversion, without a window: whatever the way to a frame (playing, stepping,
- * seeking), it must be the one that a plain decoding of the stream gives.
+ * seeking), it must be the one that a plain decoding of the stream gives, with the same picture info.
  *
  * player_test                 on small streams: copies of the one of picture_info_test, and of a MVC one
  * player_test <file> [views]  on a file, with all its views if there is a second argument
@@ -57,9 +57,53 @@ static uint64_t hash_picture(uint64_t h, const Undo264Picture *pic) {
     return h;
 }
 
+static uint64_t hash_bytes(uint64_t h, const void *data, size_t size) {
+    for (size_t i = 0; i < size; i++) h = (h ^ ((const uint8_t *)data)[i]) * 0x100000001b3u;
+    return h;
+}
+
+/* all that has a defined value, decode_idx included: they count from the start of the stream in both cases */
+static uint64_t hash_info(uint64_t h, const Undo264Picture *pic, const Undo264PictureInfo *info) {
+    if (!info) return 0;
+    const int mbs = info->width_mbs * info->height_mbs;
+    h = hash_bytes(h, &pic->decode_idx, sizeof(pic->decode_idx));
+    h = hash_bytes(h, &info->nal_ref_idc, sizeof(info->nal_ref_idc));
+    if (info->num_slices == 0 || !info->slices[0].idr) h = hash_bytes(h, info->dpb, info->dpb_size * sizeof(info->dpb[0]));
+    for (int i = 0; i < info->num_sps; i++) h = hash_bytes(h, &info->sps[i].sps_id, sizeof(int));
+    for (int i = 0; i < info->num_pps; i++) h = hash_bytes(h, &info->pps[i].pic_init_qp, sizeof(int));
+    for (int i = 0; i < info->num_slices; i++) {
+        const Undo264SliceInfo *s = &info->slices[i];
+        h = hash_bytes(h, &s->first_mb, sizeof(s->first_mb));
+        h = hash_bytes(h, &s->qp, sizeof(s->qp));
+        h = hash_bytes(h, s->ref_list, sizeof(s->ref_list));
+    }
+    h = hash_bytes(h, info->mb_type, mbs);
+    for (int mb = 0; mb < mbs; mb++) {
+        if (info->mb_type[mb] == UNDO264_MB_NONE) continue;
+        h = hash_bytes(h, &info->slice_idx[mb], sizeof(info->slice_idx[mb]));
+        h = hash_bytes(h, info->sub_mb_type[mb], sizeof(info->sub_mb_type[mb]));
+        h = hash_bytes(h, &info->qp[mb], 1);
+        h = hash_bytes(h, &info->cbp[mb], 1);
+        h = hash_bytes(h, &info->transform_8x8[mb], 1);
+        h = hash_bytes(h, info->intra_modes[mb], sizeof(info->intra_modes[mb]));
+        h = hash_bytes(h, &info->intra_chroma_mode[mb], 1);
+        h = hash_bytes(h, info->pred_lists[mb], sizeof(info->pred_lists[mb]));
+        h = hash_bytes(h, info->ref_idx[mb], sizeof(info->ref_idx[mb]));
+        for (int i = 0; i < 32; i++) {
+            const int list = i >> 4, blk = i & 15;
+            if (info->pred_lists[mb][(blk >> 3) * 2 + (blk >> 1 & 1)] >> list & 1) h = hash_bytes(h, info->mv[mb][list][blk], 4);
+        }
+    }
+    return h;
+}
+
+static uint64_t hash_view(uint64_t h, const Undo264Picture *pic, const Undo264PictureInfo *info) {
+    return hash_info(hash_picture(h, pic), pic, info);
+}
+
 static uint64_t hash_frame(const Frame *f) {
     uint64_t h = 0xcbf29ce484222325u;
-    for (int v = 0; v < f->info.num_views; v++) h = hash_picture(h, &f->views[v]);
+    for (int v = 0; v < f->info.num_views; v++) h = hash_view(h, &f->views[v], f->picture_info[v]);
     return h;
 }
 
@@ -68,6 +112,7 @@ static Reference decode_all(const uint8_t *data, size_t size, bool all_views) {
     Undo264Settings settings;
     undo264_default_settings(&settings);
     settings.all_views = all_views;
+    settings.dump_info = true;
     Undo264Decoder *dec = undo264_alloc(&settings);
 
     const uint8_t *end = data + size, *nal = undo264_find_start_code(data, end);
@@ -81,7 +126,7 @@ static Reference decode_all(const uint8_t *data, size_t size, bool all_views) {
             for (int v = 0; v < info.num_views; v++) {
                 Undo264Picture pic;
                 undo264_get_frame(dec, &pic);
-                h = hash_picture(h, &pic);
+                h = hash_view(h, &pic, undo264_get_picture_info(dec));
             }
             ref.hashes = realloc(ref.hashes, (ref.count + 1) * sizeof(*ref.hashes));
             ref.hashes[ref.count++] = h;
@@ -193,6 +238,56 @@ static void test_seek(Player *p, const Reference *ref, int seeks) {
     check_frame(p, ref, 0, "seek before the start");
 }
 
+/* the pictures that a frame is predicted from: finds the frames they are in, and gets them without moving */
+static void test_references(Player *p, const Reference *ref, int seeks) {
+    for (int i = 0; i < seeks; i++) {
+        const int number = rand() % ref->count;
+        player_seek(p, number, PLAYER_SEEK_EXACT);
+        wait_player(p, 24);  // some of the references come out after the frame
+        const Frame *f = player_acquire_frame(p);
+        if (!f) {
+            CHECK(false, "no frame %d", number);
+            continue;
+        }
+
+        const int v = rand() % f->info.num_views;
+        const Undo264PictureInfo *info = f->picture_info[v];
+        CHECK(player_find_frame(p, (Undo264PictureRef) { (int)f->views[v].decode_idx, f->views[v].view_idx }) == number,
+              "a picture of frame %d is said to be in another one", number);
+        const Undo264SliceInfo *slice = &info->slices[rand() % info->num_slices];
+        const int list = rand() % 2;
+        for (int r = 0; r < slice->num_ref_idx_active[list]; r++) {
+            const Undo264PictureRef picture = slice->ref_list[list][r];
+            if (picture.decode_idx < 0) continue;
+            const int n = player_find_frame(p, picture);
+            CHECK(n >= 0 && n < ref->count, "picture %d of view %d is not found", picture.decode_idx, picture.view_idx);
+            if (n < 0) continue;
+
+            const int kept[2] = { rand() % ref->count, n };  // another one, that can be anywhere
+            player_keep_frames(p, kept, 2);
+            for (int k = 0; k < 2; k++) {
+                const Frame *g;
+                const Uint64 start = SDL_GetTicks();
+                while (!(g = player_acquire_frame_at(p, kept[k])) && SDL_GetTicks() - start < TIMEOUT_MS) SDL_DelayNS(100000);
+                CHECK(g && g->number == kept[k] && hash_frame(g) == ref->hashes[kept[k]], "wrong frame %d", kept[k]);
+                bool found = k == 0;
+                for (int w = 0; g && w < g->info.num_views; w++) {
+                    if (g->views[w].view_idx == picture.view_idx && g->views[w].decode_idx == picture.decode_idx) found = true;
+                }
+                CHECK(found, "picture %d of view %d is not in frame %d", picture.decode_idx, picture.view_idx, n);
+                player_release_frame(p, g);
+            }
+        }
+        PlayerStatus s;
+        player_get_status(p, &s);
+        CHECK(s.position == number && s.ready, "moved to frame %d", s.position);
+        player_release_frame(p, f);
+    }
+    player_keep_frames(p, NULL, 0);
+    CHECK(player_find_frame(p, (Undo264PictureRef) { -1, -1 }) == -1, "found no picture");
+    CHECK(!player_acquire_frame_at(p, -1) && !player_acquire_frame_at(p, ref->count), "got a frame that does not exist");
+}
+
 static void test_step(Player *p, const Reference *ref, int from, int steps) {
     player_seek(p, from, PLAYER_SEEK_EXACT);
     int number = from;
@@ -223,6 +318,7 @@ static void test_stream(const char *path, const Reference *ref, bool all_views, 
     test_play(p, ref);
     test_clock(p);
     test_seek(p, ref, seeks);
+    test_references(p, ref, seeks < 20 ? seeks : 20);
     test_step(p, ref, ref->count - 1, 200);
 
     player_get_status(p, &s);
@@ -245,7 +341,7 @@ static int check_views(Player *p, const Reference *base, const Reference *all, b
         CHECK(false, "%s: no frame", what);
         return 0;
     }
-    CHECK(hash_picture(0xcbf29ce484222325u, &f->views[0]) == base->hashes[f->number], "%s: wrong base view in frame %d", what, f->number);
+    CHECK(hash_view(0xcbf29ce484222325u, &f->views[0], f->picture_info[0]) == base->hashes[f->number], "%s: wrong base view in frame %d", what, f->number);
     if (all_views) CHECK(hash_frame(f) == all->hashes[f->number], "%s: wrong views in frame %d", what, f->number);
     const int num_views = f->info.num_views;
     player_release_frame(p, f);
