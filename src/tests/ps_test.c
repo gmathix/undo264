@@ -17,6 +17,7 @@
 #include "../annexb.h"
 #include "../ps.h"
 #include "../dequant.h"
+#include "../picture_info.h"
 #include "../util/expgolomb.h"
 
 static int failures = 0;
@@ -55,6 +56,9 @@ typedef struct {
     int list_val[8];      // when seq_matrix: -1 = not signalled, 0 = useDefault, else the constant value of the list
     int vui;              // 1: write a VUI with timing, NAL HRD with 2 CPBs, and bitstream restriction
     int max_dec_frame_buffering;
+    int sar_idc, sar_width, sar_height;   // VUI. sar_idc 0: no aspect ratio information
+    int colours;                          // VUI: 1 to send a full range BT.709 video signal type
+    int no_timing;
 } SpsDesc;
 
 static void put_sps_data(BW *w, const SpsDesc *d) {
@@ -75,8 +79,20 @@ static void put_sps_data(BW *w, const SpsDesc *d) {
     put(w, 1, 1); put(w, 1, 1); put(w, 1, 0); // frame_mbs_only, direct_8x8, no cropping
     put(w, 1, d->vui);
     if (d->vui) {
-        put(w, 1, 0); put(w, 1, 0); put(w, 1, 0); put(w, 1, 0);          // aspect, overscan, video signal, chroma loc
-        put(w, 1, 1); put(w, 32, 1001); put(w, 32, 60000); put(w, 1, 1); // timing
+        put(w, 1, d->sar_idc > 0);                                       // aspect_ratio_info_present_flag
+        if (d->sar_idc > 0) {
+            put(w, 8, d->sar_idc);
+            if (d->sar_idc == 255) { put(w, 16, d->sar_width); put(w, 16, d->sar_height); }
+        }
+        put(w, 1, 0);                                                    // overscan_info_present_flag
+        put(w, 1, d->colours);                                           // video_signal_type_present_flag
+        if (d->colours) {
+            put(w, 3, 5); put(w, 1, 1); put(w, 1, 1);                    //   format, full range, colour_description_present_flag
+            put(w, 8, 1); put(w, 8, 1); put(w, 8, 1);
+        }
+        put(w, 1, 0);                                                    // chroma_loc_info_present_flag
+        put(w, 1, !d->no_timing);
+        if (!d->no_timing) { put(w, 32, 1001); put(w, 32, 60000); put(w, 1, 1); }
         put(w, 1, 1);                                                    // nal_hrd_parameters_present_flag
           put_ue(w, 1); put(w, 4, 3); put(w, 4, 5);                      //   cpb_cnt_minus1 = 1, scales
           for (int i = 0; i < 2; i++) { put_ue(w, 1000 * (i+1)); put_ue(w, 5000); put(w, 1, i); }
@@ -326,6 +342,51 @@ static void test_pps_and_scaling(Undo264Context *ctx) {
     CHECK_(ctx->levelScale4x4[3][0][0][0] == l3_b, "levelScale back to the first SPS");
 }
 
+/* decodes a SPS and gives its VUI. What comes last in the VUI tells if all of it was read correctly */
+static Undo264VUI get_vui(Undo264Context *ctx, SpsDesc d) {
+    BW w = {0};
+    Undo264VUI vui;
+    d.profile = 100;
+    d.max_dec_frame_buffering = 7;
+    put_sps_data(&w, &d);
+    size_t n = finish(&w);
+    CHECK_(run(ctx, decode_sps, &w, n) == 0, "SPS with a VUI: %s", ctx->err.msg);
+    CHECK_(ctx->ps->sps_list[0]->max_dec_frame_buffering == (d.vui ? 7 : 0), "end of the VUI");
+    vui_to_public(ctx->ps->sps_list[0], &vui);
+    return vui;
+}
+
+static void test_vui(Undo264Context *ctx) {
+    Undo264VUI v = get_vui(ctx, (SpsDesc) { .vui = 0 });
+    CHECK_(!v.present && v.fps_num == 0 && v.fps_den == 1 && v.sar_width == 1 && v.sar_height == 1 && !v.full_range &&
+           v.matrix_coefficients == 2 && v.colour_primaries == 2 && v.transfer_characteristics == 2 && v.video_format == 5,
+           "defaults without a VUI");
+
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .no_timing = 1 });
+    CHECK_(v.present && v.fps_num == 0 && v.fps_den == 1 && !v.fixed_frame_rate && v.sar_width == 1 && v.sar_height == 1 &&
+           v.matrix_coefficients == 2, "defaults with an empty VUI");
+
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .colours = 1 });
+    CHECK_(v.fps_num == 30000 && v.fps_den == 1001 && v.fixed_frame_rate && v.time_scale == 60000 && v.num_units_in_tick == 1001,
+           "timing");
+    CHECK_(v.full_range && v.matrix_coefficients == 1 && v.colour_primaries == 1 && v.transfer_characteristics == 1, "colours");
+
+    /* sent explicitly: this used to shift everything after it */
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .colours = 1, .sar_idc = 255, .sar_width = 123, .sar_height = 65535 });
+    CHECK_(v.sar_width == 123 && v.sar_height == 65535 && v.aspect_ratio_idc == 255, "explicit SAR: %d:%d", v.sar_width, v.sar_height);
+    CHECK_(v.fps_num == 30000 && v.full_range && v.matrix_coefficients == 1, "fields after an explicit SAR");
+
+    /* from table E-1, unspecified (one of the two is 0), and reserved */
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .sar_idc = 2 });
+    CHECK_(v.sar_width == 12 && v.sar_height == 11, "aspect_ratio_idc 2");
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .sar_idc = 16 });
+    CHECK_(v.sar_width == 2 && v.sar_height == 1, "aspect_ratio_idc 16");
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .sar_idc = 255, .sar_width = 4, .sar_height = 0 });
+    CHECK_(v.sar_width == 1 && v.sar_height == 1, "SAR with a 0");
+    v = get_vui(ctx, (SpsDesc) { .vui = 1, .sar_idc = 17 });
+    CHECK_(v.sar_width == 1 && v.sar_height == 1 && v.aspect_ratio_idc == 17, "reserved aspect_ratio_idc");
+}
+
 /* ---- real streams: every SPS must be consumed up to its trailing bits ---- */
 static void test_stream(Undo264Context *ctx, const char *arg) {
     char path[512]; volatile int expected = -1;
@@ -379,6 +440,7 @@ int main(int argc, char **argv) {
 
     test_subset_sps(ctx);
     test_pps_and_scaling(ctx);
+    test_vui(ctx);
     for (int i = 1; i < argc; i++) test_stream(ctx, argv[i]);
 
     undo264_free(&dec);

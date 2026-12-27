@@ -19,6 +19,8 @@
 
 
 
+#define EXTENDED_SAR 255 // aspect_ratio_idc, table E-1
+
 typedef struct VUI {
     unsigned chroma_sample_loc_type_top_field;
     unsigned chroma_sample_loc_type_bottom_field;
@@ -27,6 +29,8 @@ typedef struct VUI {
 
     int aspect_ratio_info_present_flag;
     int aspect_ratio_idc;
+    int sar_width;  // only sent when aspect_ratio_idc is EXTENDED_SAR
+    int sar_height;
     int overscan_info_present_flag;
     int overscan_appropriate_flag;
     int video_signal_type_present_flag;
@@ -55,7 +59,8 @@ typedef struct VUI {
 
 typedef struct SPS {
 
-    VUI vui;
+    bool vui_parameters_present_flag;
+    VUI  vui;
 
     // RAW (from bitstream)
 

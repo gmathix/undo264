@@ -9,7 +9,7 @@
 #include "cavlc.h"
 #include "cabac.h"
 #include "util/predutil.h"
-#include "util/dump_info.h"
+#include "picture_info.h"
 
 #undef CAFUNC
 #undef CACALL
@@ -535,8 +535,9 @@ int CAFUNC(read_mb_qp_delta,
         // maxBinIdxCtx=2 ctxIdxOffset=60
         int val = 0;
         long str = 0;
-        MacroblockMetadata prevMeta = mb->mbAddr > 0 ? ctx->mb_metadata[mb->mbAddr - 1] : ctx->mb_metadata[0];
-        int inc = !((mb->mbAddr == 0 || IS_SKIP(prevMeta.mb_type)) ||
+        bool first_in_slice = mb->mbAddr == (int)ctx->current_slice->sh->first_mb; // the previous one is not available then
+        MacroblockMetadata prevMeta = first_in_slice ? (MacroblockMetadata) {0} : ctx->mb_metadata[mb->mbAddr - 1];
+        int inc = !((first_in_slice || IS_SKIP(prevMeta.mb_type)) ||
                     (IS_PCM(prevMeta.mb_type)) ||
                     (!IS_INTRA16x16(prevMeta.mb_type) && prevMeta.cbp_chroma == 0 && prevMeta.cbp_luma == 0) ||
                     (prevMeta.mb_qp_delta == 0));
@@ -1161,7 +1162,7 @@ void CAFUNC(decode_slice,
                     }
 
                     if (ctx->curr_pic->dump_info) {
-                        write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
+                        picture_info_add_macroblock(mb, ctx);
                     }
 
 
@@ -1201,7 +1202,7 @@ void CAFUNC(decode_slice,
             }
 
             if (ctx->curr_pic->dump_info) {
-                write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
+                picture_info_add_macroblock(mb, ctx);
             }
 
 

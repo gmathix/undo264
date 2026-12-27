@@ -10,6 +10,7 @@
 #   undo264_lib   the library, libundo264 (public header: include/undo264.h). undo264::undo264 is what other
 #                 projects link to, from find_package(undo264) or add_subdirectory()
 #   undo264       the command line decoder
+#   undo264_viewer  the viewer, see viewer/CMakeLists.txt
 #
 # Parameters:
 #   UNDO264_COMPILER   gcc | clang
@@ -25,6 +26,7 @@
 #   BUILD_TESTS        ON (default): build the unit tests, run them with ctest
 #   BUILD_TOOLS        ON (default): also build gen_rgb_video / compare_streams
 #                      (these three are OFF by default when undo264 is a subproject)
+#   BUILD_VIEWER       OFF (default): build undo264_viewer. Needs SDL3, OpenGL and a C++ compiler, downloads Dear ImGui
 #   COPY_MINGW_RUNTIME OFF (default): MinGW only, copy runtime DLLs next to the .exes
 #   BUILD_FUZZERS      OFF (default): build the fuzz_decoder target for AFL++. Configure with
 #                      -DCMAKE_C_COMPILER=afl-clang-fast -DUNDO264_COMPILER=clang
@@ -103,6 +105,7 @@ option(BUILD_SHARED_LIBS "Build undo264 as a shared library instead of a static 
 option(BUILD_CLI   "Build the undo264 command line decoder" ${UNDO264_TOP_LEVEL})
 option(BUILD_TESTS "Build the unit tests (run them with ctest)" ${UNDO264_TOP_LEVEL})
 option(BUILD_TOOLS "Build gen_rgb_video / compare_streams helper tools" ${UNDO264_TOP_LEVEL})
+option(BUILD_VIEWER "Build the viewer (needs SDL3, OpenGL and a C++ compiler; downloads Dear ImGui)" OFF)
 option(COPY_MINGW_RUNTIME "MinGW: copy runtime DLLs next to the executables after building" OFF)
 option(BUILD_FUZZERS "Build the fuzz_decoder target for AFL++ (needs afl-clang-fast as the C compiler)" OFF)
 option(BUILD_REPLAY_TARGETS "Build replay_asan / replay_ubsan / replay_msan (one sanitizer each; Clang on Linux)" OFF)
@@ -122,6 +125,7 @@ set(UNDO264_SOURCES
         src/cavlc.c
         src/vlc.c
         src/picture.c
+        src/picture_info.c
         src/dequant.c
         src/dpb.c
         src/mvc.c
@@ -299,7 +303,7 @@ if(BUILD_TESTS)
         set(_test_lib undo264_test_lib)
     endif()
 
-    foreach(_test nal_ext_test ps_test)
+    foreach(_test nal_ext_test ps_test picture_info_test)
         undo264_add_executable(${_test} ${_test_lib} src/tests/${_test}.c)
         add_test(NAME ${_test} COMMAND ${_test})
     endforeach()
@@ -365,8 +369,14 @@ if(BUILD_TOOLS)
 endif()
 
 
-# ---- Install rules -----------------------------------------------------------
+# ---- Viewer ------------------------------------------------------------------
 include(GNUInstallDirs)
+if(BUILD_VIEWER)
+    add_subdirectory(viewer)
+endif()
+
+
+# ---- Install rules -----------------------------------------------------------
 include(CMakePackageConfigHelpers)
 
 install(TARGETS undo264_lib EXPORT undo264Targets
@@ -418,4 +428,4 @@ endif()
 message(STATUS "undo264 ${PROJECT_VERSION}: OS=${UNDO264_OS}"
         " compiler=${CMAKE_C_COMPILER_ID} (${CMAKE_C_COMPILER}) [UNDO264_COMPILER=${UNDO264_COMPILER}]"
         " build=${CMAKE_BUILD_TYPE} library=${_type} native=${_native} sanitize='${_san_list}'"
-        " cli=${BUILD_CLI} tests=${BUILD_TESTS} tools=${BUILD_TOOLS}")
+        " cli=${BUILD_CLI} tests=${BUILD_TESTS} tools=${BUILD_TOOLS} viewer=${BUILD_VIEWER}")

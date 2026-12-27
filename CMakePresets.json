@@ -13,6 +13,15 @@
       }
     },
     {
+      "name": "viewer",
+      "displayName": "Release with the viewer (needs SDL3 and OpenGL, downloads Dear ImGui)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/viewer",
+      "cacheVariables": {
+        "BUILD_VIEWER": "ON"
+      }
+    },
+    {
       "name": "debug",
       "displayName": "Debug (Unix Makefiles)",
       "generator": "Unix Makefiles",
@@ -80,6 +89,7 @@
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
+    { "name": "viewer", "configurePreset": "viewer" },
     { "name": "debug", "configurePreset": "debug" },
     { "name": "debug_sanitize", "configurePreset": "debug_sanitize" },
     { "name": "replay_targets", "configurePreset": "replay_targets", "targets": ["replay_asan", "replay_ubsan", "replay_msan"]},
@@ -88,6 +98,7 @@
   ],
   "testPresets": [
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "viewer", "configurePreset": "viewer", "output": { "outputOnFailure": true } },
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
     { "name": "debug_sanitize", "configurePreset": "debug_sanitize", "output": { "outputOnFailure": true } },
     { "name": "win-release", "configurePreset": "win-release", "output": { "outputOnFailure": true } },

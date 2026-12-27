@@ -44,7 +44,7 @@ static void print_usage(FILE *out) {
         "   -v, --verbosity <n>   what is logged to stderr. 0: only the error that stops the decoder (default),\n"
         "                         1: warnings, parameter sets, slices and pictures,\n"
         "                         2: also headers, reference lists, and DPB, output and MVC operations\n"
-        "   --dump-info <file>    dump stream info to <file>, for the viewer\n"
+        "   --dump-info <file>    dump how the stream is coded to <file>, in JSON\n"
         "   --all-views           MVC: decode all the views. The base view goes to the output file,\n"
         "                         the others to files next to it (out.yuv -> out_view1.yuv, ...).\n"
         "                         Without it only the base view is decoded\n"
@@ -213,7 +213,7 @@ static void write_frames(Outputs *out, Undo264Decoder *dec) {
             if (undo264_get_frame(dec, &pic) != UNDO264_OK) return;
             write_picture(out, &pic);
 
-            /* the viewer only knows about the base view for now */
+            /* the file only has the base view */
             const char *json = pic.view_idx == 0 ? undo264_get_picture_dump(dec, NULL) : NULL;
             if (out->info && json) fputs(json, out->info);
         }
@@ -251,7 +251,7 @@ int main(int argc, char *argv[]) {
     /* the output file is there even if no picture comes out */
     if (!opt.no_output && !(out.views[0] = open_view(opt.out_path, 0))) out.failed = true;
 
-    /* info .json file for viewer */
+    /* info .json file */
     if (opt.info_path) {
         const char *header = undo264_get_dump_header(dec, NULL);
         out.info = open_output(opt.info_path);

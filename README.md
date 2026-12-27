@@ -103,42 +103,70 @@ allowing runtime dispatch with CPU features detection.
 
 # Viewer
 
-A viewer app written by Claude Sonnet 5.5 in Python lets you inspect H.264 stream within this decoder's scope
-in an intuitive UI.
-Below is a screenshot of the app in use with numbered callouts explaining how to use the app.  
-![viewer/viewer_screenshot.png](viewer/viewer_screenshot.png)
-1. **Viewport with a selected macroblock**: clicking selects a macroblock and Ctrl+wheel and middle-drag zoom and pan.
-2. **Motion Vectors**: red for MVs pointing to L0 (past) and blue for L1 (future). Can be toggled with M or the button
-   in the top toolbar.
-3. **Top toolbar**: Fit frame to the viewport (F), 1:1 frame ratio (1), draw MB grid (G), draw Slice boundaries (S),
-   and the MV length slider.
-4. **Stream Info tree (left dock)**: the SPS (Sequence Parameter Set), PPS (Picture Parameter Set), Frame Header and Slice Headers
-   of the current frame
-5. **Decoder Picture Buffer (DPB) table (left dock)**: pictures are numbered using their decoded index. Click a reference
-   to highlight the blocks in the current frame that use it, double-click to open its header and jump to it.
-6. **Macroblock Inspector (right dock)**: type, QP, CBP, the partition map (click a partition) for both Intra and Inter
-   macroblocks, and the motion vectors in quarter-pel and pixels.
-7. **Macroblock filters (right dock)**: they highlight macroblocks by type across the frame.
-8. **Transport bar**: with Play, Step, the slider, and return to the active frame after jumping to a
-   reference frame.
-9. **Window menu**: to hide or reopen any dock.
+The viewer plays streams while undo264 decodes them, and has an inspector that shows how each macroblock is coded.
 
-When an Inter macroblock is selected, Shift+Left peeks to the L0 reference block that it uses, by temporarily replacing the
-active frame with the reference frame. Shift+Right does the same for L1.
-More key controls are detailed in the Help>Controls dialog.
+## Player
 
-
-In order to run the app, a H.264 bitstream has to be decoded with undo264 using the ```--dump-info <out>.json``` option,
-that dumps the stream info necessary to the viewer.  
-Then, run:
 ```shell
-pip install -r viewer/requirements.txt
-python3 viewer/viewer.py
+cmake --preset viewer              # needs SDL3, OpenGL 3.3 and a C++ compiler. Downloads Dear ImGui
+cmake --build --preset viewer -j
+build/viewer/undo264_viewer [file.264]
 ```
 
-One warning: the app indexes all frames in the video file before playing it, which is why I recommend you to use
-short videos (no more than a few minutes) to save you memory, otherwise you will get a very large .json info file,
-and the viewer will consume a lot of memory.
+It plays raw H.264 streams (Annex B). Files can also be dropped on the window.
+The colours follow what the stream says (matrix, range, position of the chroma samples, sample aspect ratio); the primaries
+and the transfer function are not converted. If the decoder is too slow for a stream, it is played slower, and the real
+speed is shown.
+
+| Key          | Action                      | Key         | Action                  |
+|--------------|-----------------------------|-------------|-------------------------|
+| Space        | Play / pause                | Ctrl+O      | Open a file             |
+| Left / Right | Previous / next frame       | Ctrl+W      | Close it                |
+| Home / End   | First / last frame          | F11, Escape | Fullscreen, leave it    |
+| V            | MVC: next output            | Ctrl+Q      | Quit                    |
+| X            | MVC: swap eyes              | Ctrl+Left / Right | MVC: shift between the views |
+
+MVC streams have several outputs, in the menu View > MVC output:
+- **Base view**: in 2D. The other views are not decoded, which is about twice as fast.
+- **Row-interleaved**: for passive 3D monitors, one row of the screen out of two for each eye. Only in fullscreen and at the
+  native resolution of the screen, otherwise the rows would not match those of the screen. If the depth looks inverted, swap the
+  eyes: the stream does not tell which eye the base view is for, and it depends on the monitor too.
+- **Blend of both views**: their average, to check how they are aligned without glasses.
+
+If everything is seen double, the views have to be shifted (Ctrl+Right, or the slider of the menu): what is at the same place in
+both views is seen at the distance of the screen. 3D films do not need it, but most of the MVC conformance streams do: they were
+shot with parallel cameras that are far apart. The blend shows when an object is aligned. In `MVCDS1` to `MVCDS3` the cameras
+are too far apart for a comfortable 3D picture with any shift, `MVCRP_1` to `MVCRP_6` are better (about 10 to 20 px).
+
+When a stream has more than two views, the base view is shown with the one whose `view_id` is the closest.
+
+The look (colours, sizes, font) is all in `viewer/src/style.c`, with three themes (View > Theme).
+
+## Inspector
+
+I opens it, at any time and even while playing. Nothing has to be dumped to a file first.
+
+- **Stream info**: the SPS, the PPS, the frame header and the slice headers of the frame, then its reference pictures: the DPB and
+  the lists L0 / L1, numbered in decoding order. Click a reference to highlight the blocks that are predicted from it, double-click
+  to see its header and go to it (a button then goes back to the frame you came from).
+- **Macroblock**: type, QP, CBP, the partitions (click one), and its intra modes or its motion vectors, in quarter-pel and in pixels.
+  The boxes under it highlight macroblocks by type over the whole frame.
+- **Over the picture**: macroblock grid, slice boundaries and motion vectors, red for L0 and blue for L1. The slider shortens the
+  longest vectors. What is selected always shows its vectors, and the directions of its intra modes in green.
+- **MVC**: any view can be inspected, choose it at the top of the stream info. The blocks that are predicted from another view
+  show it as their reference ("view 0").
+
+| Key               | Action                                    | Mouse                   | Action                         |
+|-------------------|-------------------------------------------|-------------------------|--------------------------------|
+| I                 | Open or close the inspector               | Click                   | Select a macroblock            |
+| G / S / M         | Grid / slices / motion vectors            | Click again             | Select one of its partitions   |
+| Shift+Left, Right | Held: see the L0 / L1 reference in place  | Drag                    | Select several macroblocks     |
+| F / 1             | Fit to the window / actual size           | Ctrl+wheel              | Zoom                           |
+| Up / Down         | Scroll                                    | Wheel, middle drag      | Move the picture               |
+| Ctrl+1, 2         | Show or hide each panel                   |                         |                                |
+| Escape            | Clear the selection                       | F1                      | All the controls               |
+
+The inspector is not shown in fullscreen. The panels can be moved; their layout and the theme are saved from one run to the next.
 
 
 # Building
@@ -163,13 +191,14 @@ See ```undo264 --help``` to view command-line options.
 | Preset            | Platform | Build type       | Purpose                                                              |
 |-------------------|----------|------------------|----------------------------------------------------------------------|
 | `release`         | Unix     | Release (`-O3`)  | Normal use                                                           |
+| `viewer`          | Unix     | Release (`-O3`)  | `release` with the viewer                                            |
 | `debug`           | Unix     | Debug (`-O0 -g3`)| Development and debugging                                            |
 | `debug_sanitize`  | Unix     | Debug            | Bug hunting with sanitizers: ASan + UBSan by default (much slower)   |
 | `replay_targets`  | Linux    | Debug            | Builds `replay_asan`, `replay_ubsan` and `replay_msan` with Clang    |
 | `win-release`     | Windows  | Release (`-O3`)  | Normal use with MinGW GCC/Clang, copies the runtime DLLs             |
 | `win-debug`       | Windows  | Debug            | Development with MinGW GCC/Clang, copies the runtime DLLs            |
 
-Build presets with the same names exist for `release`, `debug`, `debug_sanitize`, `replay_targets`, `win-release` and `win-debug`.
+Build presets with the same names exist for `release`, `viewer`, `debug`, `debug_sanitize`, `replay_targets`, `win-release` and `win-debug`.
 `ctest --preset <name>` runs the unit tests with any of them but `replay_targets`.
 
 The `release` and `win-release` presets use `-march=native`, so the binary is tuned to the machine that built it and may crash
@@ -200,6 +229,7 @@ Pass with `-D<option>=<value>` at configure time.
 | `ENABLE_ASAN`          | `OFF`     | Builds with AddressSanitizer. Cannot be combined with `ENABLE_MSAN`.                                                                                                                                                       |
 | `ENABLE_UBSAN`         | `OFF`     | Builds with UndefinedBehaviorSanitizer.                                                                                                                                                                                    |
 | `ENABLE_MSAN`          | `OFF`     | Builds with MemorySanitizer. Requires Clang on Linux.                                                                                                                                                                      |
+| `BUILD_VIEWER`         | `OFF`     | Builds `undo264_viewer`, see [Viewer](#viewer). Needs SDL3, OpenGL and a C++ compiler, and downloads Dear ImGui (cimgui) at the first configuration, unless `FETCHCONTENT_SOURCE_DIR_CIMGUI` is the directory of a copy.             |
 | `BUILD_TOOLS`          | `ON` \*   | Builds the `gen_rgb_video` and `compare_streams` helper tools.                                                                                                                                                             |
 | `COPY_MINGW_RUNTIME`   | `OFF`     | MinGW only: copies the runtime DLLs next to the executables after building.                                                                                                                                                |
 | `BUILD_FUZZERS`        | `OFF`     | Builds the `fuzz_decoder` AFL++ target (needs `afl-clang-fast` as the C compiler). See [Fuzzing](#fuzzing).                                                                                                                |
@@ -308,8 +338,10 @@ undo264_free(&dec);
 
 - There is no global mutable state: several decoders can run at the same time in different threads.
 - `undo264_reset()` gets a decoder ready for another position of the stream, or recovers from an error.
-- With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_dump()` returns the JSON description of each
-  picture that the viewer uses.
+- `info.vui` tells how the frames are meant to be displayed: frame rate, sample aspect ratio, colour matrix and range.
+- With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_info()` tells how each picture was coded:
+  parameter sets, slice headers, DPB, and arrays with the type, QP, prediction modes, motion vectors and references of the
+  macroblocks. `undo264_get_picture_dump()` returns the same in JSON.
 
 `src/main.c` is a complete example: the command line decoder only uses this API.
 
@@ -349,7 +381,7 @@ settings.verbosity    = UNDO264_LOG_DEBUG;
 settings.log_callback = my_log;
 settings.log_opaque   = my_data;
 ```
-Macroblocks are not logged, the picture dump and the viewer are made for them.
+Macroblocks are not logged, the picture info and the viewer are made for them.
 
 
 

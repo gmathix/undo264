@@ -31,9 +31,9 @@ typedef struct Picture {
 	int8_t (*ref_idx)   [2][16];
 	struct Picture *(*ref_pics)[2][16];
 
-	/* info dump. The payload is allocated the first time the picture is dumped and then reused, so having one does not
-	 * mean that it is filled: dump_info tells */
-	struct PictureJSONPayload *json_payload;
+	/* see picture_info.h. It is allocated the first time the info of the picture is recorded and then reused, so having
+	 * one does not mean that it is filled: dump_info tells */
+	struct PictureInfo *info;
 	bool dump_info;
 
 
@@ -99,6 +99,8 @@ typedef struct Picture {
 
 	int chroma_format_idc;    // from the SPS the picture was allocated with
 
+	Undo264VUI vui;           // from the SPS of the current picture, like the cropping
+
 } Picture ;
 
 
@@ -140,9 +142,9 @@ typedef struct PicturePool {
 Picture *picture_alloc(SPS *sps, Undo264Context *ctx);
 void     picture_free(Picture *p);
 void     picture_reset(Picture *p);
-void     picture_set_crop(Picture *p, const SPS *sps);
+void     picture_set_display(Picture *p, const SPS *sps); // cropping and VUI
 
-/* whether the picture that starts is dumped, allocates its JSON payload if it needs one */
+/* whether the info of the picture that starts is recorded, allocates it if it is needed */
 void     picture_set_dump_info(Picture *p, bool enable, Undo264Context *ctx);
 
 /* (re)creates the pool for the active SPS, once the DPBs are flushed */
