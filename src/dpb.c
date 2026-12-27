@@ -23,6 +23,7 @@
 #include "log.h"
 #include "slice.h"
 
+#include "picture_info.h"
 #include "util/dump_info.h"
 #include "util/expgolomb.h"
 #include "util/formulas.h"
@@ -1229,8 +1230,9 @@ void output_queue_append(FrameOutputQueue *queue, Picture *pic, Undo264Context *
     qf->nb_views_ready++;
     pic->queued = true;
 
-    /* the frame's POC and IDR-ness are those of its base view, or of its first view while the base view is missing */
+    /* the frame's POC, IDR-ness and VUI are those of its base view, or of its first view while the base view is missing */
     if (pos == 0) {
+        info->vui = pic->vui;
         info->poc = pic->poc;
         info->idr = pic->sh->idr_pic_flag;
     }
@@ -1270,18 +1272,23 @@ const Undo264Picture *output_queue_get_picture(FrameOutputQueue *queue, Undo264C
     return &qf->views_out[qf->frame_info.next_view++];
 }
 
-const char *output_queue_get_dump(FrameOutputQueue *queue, size_t *len) {
+const Undo264PictureInfo *output_queue_get_info(const FrameOutputQueue *queue) {
     if (queue->fullness == 0) return NULL;
 
     /* the last picture returned is always in the oldest frame, which stays in the queue until the next one is fetched */
     const QueuedFrame *qf = queue_frame_const(queue, 0);
     int view = qf->frame_info.next_view - 1;
-    if (view < 0 || !qf->views[view]->dump_info) return NULL;
+    return view >= 0 && qf->views[view]->dump_info ? &qf->views[view]->info->pub : NULL;
+}
 
+const char *output_queue_get_dump(FrameOutputQueue *queue, size_t *len) {
+    const Undo264PictureInfo *info = output_queue_get_info(queue);
+    if (!info) return NULL;
+
+    const QueuedFrame *qf = queue_frame_const(queue, 0);
+    int view = qf->frame_info.next_view - 1;
     StrBuf *sb = &queue->dumps[view];
-    if (sb->len == 0) {
-        write_picture_json(sb, &qf->views_out[view], qf->views[view]->json_payload);
-    }
+    if (sb->len == 0) write_picture_json(sb, &qf->views_out[view], info);
 
     const char *dump = sb_cstr(sb);
     if (len) *len = dump ? sb->len : 0;

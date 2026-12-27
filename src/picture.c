@@ -7,7 +7,7 @@
 #include "log.h"
 #include "mvc.h"
 #include "slice.h"
-#include "util/dump_info.h"
+#include "picture_info.h"
 #include "util/formulas.h"
 
 
@@ -77,24 +77,26 @@ Picture *picture_alloc(SPS *sps, Undo264Context *ctx) {
 
     p->sh = calloc_check(1, sizeof(SliceHeader), ctx);
 
-    p->json_payload = NULL; // allocated by the first picture that is dumped, see picture_set_dump_info()
+    p->info = NULL; // allocated when it is first needed, see picture_set_dump_info()
 
     return p;
 }
 
-void picture_set_crop(Picture *p, const SPS *sps) {
+void picture_set_display(Picture *p, const SPS *sps) {
 	p->widthCropY  = p->widthY - sps->crop_right_offset - sps->crop_left_offset;
 	p->heightCropY = p->heightY - sps->crop_bottom_offset - sps->crop_top_offset;
 	p->widthCropC  = p->widthCropY / 2;
 	p->heightCropC = p->heightCropY / 2;
 	p->cropLeftY   = sps->crop_left_offset;
 	p->cropTopY    = sps->crop_top_offset;
+	vui_to_public(sps, &p->vui);
 }
 
 void picture_set_dump_info(Picture *p, bool enable, Undo264Context *ctx) {
     p->dump_info = enable;
-    if (enable && !p->json_payload)
-        p->json_payload = make_picture_json_payload(ctx);
+    if (!enable) return;
+    if (!p->info) p->info = picture_info_alloc(p, ctx);
+    picture_info_begin(p);
 }
 
 
@@ -126,8 +128,7 @@ void picture_reset(Picture *p) {
 
     memset(p->sh, 0, sizeof(SliceHeader));
 
-    p->dump_info = false;
-    reset_picture_json_payload(p->json_payload); // empties the buffers but keeps them for the next picture
+    p->dump_info = false; // the info stays allocated for the next picture
 }
 
 void picture_free(Picture *p) {
@@ -143,8 +144,7 @@ void picture_free(Picture *p) {
 
     free(p->sh);
 
-    if (p->json_payload)
-        free_picture_json_payload(p->json_payload);
+    picture_info_free(p->info);
 
     free(p);
 }

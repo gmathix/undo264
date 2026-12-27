@@ -308,8 +308,10 @@ undo264_free(&dec);
 
 - There is no global mutable state: several decoders can run at the same time in different threads.
 - `undo264_reset()` gets a decoder ready for another position of the stream, or recovers from an error.
-- With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_dump()` returns the JSON description of each
-  picture that the viewer uses.
+- `info.vui` tells how the frames are meant to be displayed: frame rate, sample aspect ratio, colour matrix and range.
+- With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_info()` tells how each picture was coded:
+  parameter sets, slice headers, DPB, and arrays with the type, QP, prediction modes, motion vectors and references of the
+  macroblocks. `undo264_get_picture_dump()` returns the same in JSON, which is what the viewer uses.
 
 `src/main.c` is a complete example: the command line decoder only uses this API.
 
@@ -349,7 +351,7 @@ settings.verbosity    = UNDO264_LOG_DEBUG;
 settings.log_callback = my_log;
 settings.log_opaque   = my_data;
 ```
-Macroblocks are not logged, the picture dump and the viewer are made for them.
+Macroblocks are not logged, the picture info and the viewer are made for them.
 
 
 

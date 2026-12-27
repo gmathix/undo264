@@ -27,6 +27,7 @@
 #include "cavlc.h"
 #include "cabac.h"
 #include "picture.h"
+#include "picture_info.h"
 
 #include "util/mbutil.h"
 
@@ -243,11 +244,7 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             SliceHeader *sh = ctx->curr_pic->sh;
             sh->nal_type = nal_unit->type;
 
-            if (ctx->curr_pic->dump_info) {
-                write_param_sets_json(sh, ctx->curr_pic->json_payload);
-                write_dpb_status_json(ctx->dpb, sh, ctx->curr_pic->json_payload);
-                write_slice_header_json(sh, ctx->curr_pic->json_payload);
-            }
+            if (ctx->curr_pic->dump_info) picture_info_add_slice(sh, ctx);
 
 
             if (sh->pps->cabac_flag) {
@@ -418,6 +415,11 @@ PUBLIC int undo264_get_frame(Undo264Decoder *dec, Undo264Picture *out) {
 
     memcpy(out, frame, sizeof(Undo264Picture));
     return UNDO264_OK;
+}
+
+PUBLIC const Undo264PictureInfo *undo264_get_picture_info(Undo264Decoder *dec) {
+    if (!dec) return NULL;
+    return output_queue_get_info(((Undo264Context*)dec)->output_queue);
 }
 
 PUBLIC const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len) {

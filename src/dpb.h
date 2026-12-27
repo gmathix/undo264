@@ -159,8 +159,11 @@ const Undo264FrameInfo *output_queue_peek_info(const FrameOutputQueue *queue);
  * previous frame, whose pictures go back to the pool if their DPB is done with them */
 const Undo264Picture *output_queue_get_picture(FrameOutputQueue *queue, Undo264Context *ctx);
 
-/* dump of the picture that output_queue_get_picture() returned last, NULL if there is none or if it was not dumped.
- * *len can be NULL. Valid as long as the picture is */
+/* info of the picture that output_queue_get_picture() returned last, NULL if there is none or if it was not recorded.
+ * Valid as long as the picture is */
+const Undo264PictureInfo *output_queue_get_info(const FrameOutputQueue *queue);
+
+/* the same in JSON, also NULL if out of memory. *len can be NULL */
 const char *output_queue_get_dump(FrameOutputQueue *queue, size_t *len);
 
 /* releases every frame, held or not, without returning them (undo264_reset) */

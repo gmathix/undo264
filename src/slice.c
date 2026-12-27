@@ -9,7 +9,7 @@
 #include "cavlc.h"
 #include "cabac.h"
 #include "util/predutil.h"
-#include "util/dump_info.h"
+#include "picture_info.h"
 
 #undef CAFUNC
 #undef CACALL
@@ -1162,7 +1162,7 @@ void CAFUNC(decode_slice,
                     }
 
                     if (ctx->curr_pic->dump_info) {
-                        write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
+                        picture_info_add_macroblock(mb, ctx);
                     }
 
 
@@ -1202,7 +1202,7 @@ void CAFUNC(decode_slice,
             }
 
             if (ctx->curr_pic->dump_info) {
-                write_macroblock_json(mb, ctx->curr_pic, ctx, ctx->curr_pic->json_payload);
+                picture_info_add_macroblock(mb, ctx);
             }
 
 

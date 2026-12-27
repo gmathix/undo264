@@ -122,6 +122,7 @@ set(UNDO264_SOURCES
         src/cavlc.c
         src/vlc.c
         src/picture.c
+        src/picture_info.c
         src/dequant.c
         src/dpb.c
         src/mvc.c
@@ -299,7 +300,7 @@ if(BUILD_TESTS)
         set(_test_lib undo264_test_lib)
     endif()
 
-    foreach(_test nal_ext_test ps_test)
+    foreach(_test nal_ext_test ps_test picture_info_test)
         undo264_add_executable(${_test} ${_test_lib} src/tests/${_test}.c)
         add_test(NAME ${_test} COMMAND ${_test})
     endforeach()

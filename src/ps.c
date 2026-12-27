@@ -233,9 +233,8 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     }
 
 
-    /* unused for now */
-    int vui_params_present = read_u(br, 1);
-    if (vui_params_present) {
+    sps->vui_parameters_present_flag = read_u(br, 1);
+    if (sps->vui_parameters_present_flag) {
         decode_vui(sps, ctx);
     }
 
@@ -265,7 +264,7 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     LOG_DEBUG(ctx, "  log2_max_frame_num %u, gaps_in_frame_num_allowed %d, POC type %u, log2_max_poc_lsb %u",
         sps->log2_max_frame_num, sps->gaps_in_frame_num_allowed_flag, sps->poc_type, sps->log2_max_poc_lsb);
     LOG_DEBUG(ctx, "  direct_8x8_inference %d, scaling matrix %d, VUI %d, max_dec_frame_buffering %d",
-        sps->direct_8x8_inference_flag, sps->seq_scaling_matrix_present_flag, vui_params_present, sps->max_dec_frame_buffering);
+        sps->direct_8x8_inference_flag, sps->seq_scaling_matrix_present_flag, sps->vui_parameters_present_flag, sps->max_dec_frame_buffering);
 
     return SPS_PARSED;
 }
@@ -592,17 +591,21 @@ int decode_vui (SPS *sps, Undo264Context *ctx) {
     BitReader *br = ctx->br;
     VUI *vui = &sps->vui;
 
-    /* not used for now, just necessary parsing for bitreader alignement with the reference decoder */
+    /* the decoding process only uses max_dec_frame_buffering, the rest is for the caller: see vui_to_public() */
 
     vui->aspect_ratio_info_present_flag = read_u(br, 1);
 
     if (vui->aspect_ratio_info_present_flag) {
         vui->aspect_ratio_idc = read_u(br, 8);
+        if (vui->aspect_ratio_idc == EXTENDED_SAR) {
+            vui->sar_width  = read_u(br, 16);
+            vui->sar_height = read_u(br, 16);
+        }
     }
 
 
-    int overscan_info_present_flag = read_u(br, 1);
-    if (overscan_info_present_flag) {
+    vui->overscan_info_present_flag = read_u(br, 1);
+    if (vui->overscan_info_present_flag) {
         vui->overscan_appropriate_flag = read_u(br, 1);
     }
 

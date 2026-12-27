@@ -306,7 +306,7 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     /* initialize current picture */
 
     if (sh->first_mb == 0) {
-        picture_set_crop(ctx->curr_pic, sps);
+        picture_set_display(ctx->curr_pic, sps);
         ctx->curr_pic->nal_ref_idc = nal_unit->ref_idc;
         ctx->curr_pic->pic_num = sh->frame_num;
         ctx->curr_pic->frame_num = sh->frame_num;
