@@ -23,6 +23,8 @@ typedef struct Stream {
 
     size_t *param_sets;      // offsets of the SPS, PPS and subset SPS
     int num_param_sets;
+
+    bool multiview;          // MVC: there are non-base views
 } Stream ;
 
 /* on failure, nothing has to be closed and error tells why */

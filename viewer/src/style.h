@@ -15,6 +15,7 @@ typedef struct Style {
     Colour border;
     Colour text, text_dim;
     Colour accent;           // what is on, selected, or played
+    Colour warning;
     Colour error;
     Colour viewport;         // around the picture
     Colour timeline, timeline_decoded;
@@ -31,6 +32,7 @@ typedef struct Style {
     float timeline_height, timeline_grab_radius;
     float message_padding;
     float speed_width;                      // of the speed menu
+    float shift_width;                      // of the slider for the shift between the views
 } Style ;
 
 extern const Style style;

@@ -13,6 +13,7 @@ const Style style = {
     .text             = 0xe4e8ef,
     .text_dim         = 0x8b95a5,
     .accent           = 0x4c9aff,
+    .warning          = 0xf5b84c,
     .error            = 0xff6b6b,
     .viewport         = 0x14161a,
     .timeline         = 0x343b47,
@@ -33,6 +34,7 @@ const Style style = {
     .timeline_grab_radius = 6,
     .message_padding  = 16,
     .speed_width      = 76,
+    .shift_width      = 160,
 };
 
 

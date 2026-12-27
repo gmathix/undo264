@@ -19,10 +19,20 @@ typedef struct App {
     PlayerStatus status;        // its speed is 1 and the rest is 0 if there is no file
     bool         has_picture;   // a picture is on the screen, and this is its frame:
     int          shown_number;
+    unsigned     shown_serial;
     Undo264FrameInfo shown_info;
     bool         scrubbing;     // the position is being dragged
     char         message[512];  // why the last file could not be opened, "" if it could
     bool         fullscreen;
+
+    /* MVC. These choices stay when another file is opened, and do nothing if it is not MVC */
+    VideoMode    output;        // what was asked for
+    bool         swap_eyes;
+    int          shift;         // between the views, in samples (see VideoOptions). Goes back to 0 with each file
+    int          other_view_id; // the view that goes with the base one, -1 if it is not known yet
+    VideoMode    shown_output;  // what is on the screen: the base view if output is not possible,
+    const char  *output_issue;  // and why. NULL if it is
+
     bool         quit;
 
     /* private */
@@ -46,6 +56,12 @@ void app_scrub(App *app, int number);         // the position is being dragged. 
 void app_set_speed(App *app, double speed);
 void app_set_fps(App *app, double fps);       // 0: the one of the stream
 void app_toggle_fullscreen(App *app);
+void app_set_output(App *app, VideoMode output);
+void app_next_output(App *app);
+void app_toggle_swap_eyes(App *app);
+void app_set_shift(App *app, int shift);
+void app_step_shift(App *app, int direction);  // by a small part of the width of the picture
+int  app_max_shift(const App *app);
 void app_quit(App *app);
 
 /* for the main loop */

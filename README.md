@@ -114,7 +114,7 @@ cmake --build --preset viewer -j
 build/viewer/undo264_viewer [file.264]
 ```
 
-It plays raw H.264 streams (Annex B), only their base view for now. Files can also be dropped on the window.
+It plays raw H.264 streams (Annex B). Files can also be dropped on the window.
 The colours follow what the stream says (matrix, range, position of the chroma samples, sample aspect ratio); the primaries
 and the transfer function are not converted. If the decoder is too slow for a stream, it is played slower, and the real
 speed is shown.
@@ -124,7 +124,22 @@ speed is shown.
 | Space        | Play / pause                | Ctrl+O      | Open a file             |
 | Left / Right | Previous / next frame       | Ctrl+W      | Close it                |
 | Home / End   | First / last frame          | F11, Escape | Fullscreen, leave it    |
-|              |                             | Ctrl+Q      | Quit                    |
+| V            | MVC: next output            | Ctrl+Q      | Quit                    |
+| X            | MVC: swap eyes              | Ctrl+Left / Right | MVC: shift between the views |
+
+MVC streams have several outputs, in the menu View > MVC output:
+- **Base view**: in 2D. The other views are not decoded, which is about twice as fast.
+- **Row-interleaved**: for passive 3D monitors, one row of the screen out of two for each eye. Only in fullscreen and at the
+  native resolution of the screen, otherwise the rows would not match those of the screen. If the depth looks inverted, swap the
+  eyes: the stream does not tell which eye the base view is for, and it depends on the monitor too.
+- **Blend of both views**: their average, to check how they are aligned without glasses.
+
+If everything is seen double, the views have to be shifted (Ctrl+Right, or the slider of the menu): what is at the same place in
+both views is seen at the distance of the screen. 3D films do not need it, but most of the MVC conformance streams do: they were
+shot with parallel cameras that are far apart. The blend shows when an object is aligned. In `MVCDS1` to `MVCDS3` the cameras
+are too far apart for a comfortable 3D picture with any shift, `MVCRP_1` to `MVCRP_6` are better (about 10 to 20 px).
+
+When a stream has more than two views, the base view is shown with the one whose `view_id` is the closest.
 
 The look (colours, sizes, font) is all in `viewer/src/style.c`.
 

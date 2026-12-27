@@ -18,7 +18,7 @@
 typedef struct Player Player;
 
 typedef struct PlayerOptions {
-    bool all_views;          // MVC: decode the non-base views too
+    bool all_views;          // MVC: decode the non-base views too, see player_set_all_views()
     size_t cache_size;       // memory for the decoded frames in bytes, 0 for the default (512 MB)
 } PlayerOptions ;
 
@@ -30,7 +30,10 @@ typedef struct Frame {
     Undo264FrameInfo info;                     // its output_idx counts from the last seek, use number
     Undo264Picture   views[UNDO264_MAX_VIEWS]; // info.num_views of them, base view first
 
+    unsigned serial;                           // different for every frame a player decodes, even with the same number
+
     /* for player.c */
+    bool     all_views;                        // it has every view that the stream has for it
     int      refs;
     size_t   size;
     uint8_t *samples;
@@ -39,6 +42,7 @@ typedef struct Frame {
 typedef struct PlayerStatus {
     int    position;         // number of the current frame
     int    num_frames;
+    bool   multiview;        // the stream has non-base views
     bool   ready;            // the current frame is decoded
     bool   failed;           // no frame at all can be decoded, error tells why
     int    decoding;         // when it is not ready: the frame the decoder is at
@@ -69,6 +73,11 @@ void player_seek(Player *p, int number, PlayerSeek mode);
 void player_step(Player *p, int delta);             // pauses, and moves by delta frames
 void player_set_speed(Player *p, double speed);
 void player_set_fps(Player *p, double fps);         // instead of the frame rate of the stream. 0 to go back to it
+
+/* MVC: whether the frames have all their views, or only the base one, which is twice as fast to decode or more.
+ * When it is turned on, the frames have to be decoded again: the current one stops being ready. When it is turned off,
+ * frames can go on having all their views for some time */
+void player_set_all_views(Player *p, bool all_views);
 
 /* moves the position when it is playing. elapsed is the time since the last call, in seconds */
 void player_update(Player *p, double elapsed);

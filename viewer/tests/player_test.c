@@ -2,7 +2,7 @@
  * Test of the player and of the colour conversion, without a window: whatever the way to a frame (playing, stepping,
  * seeking), it must be the one that a plain decoding of the stream gives.
  *
- * player_test                 on a small stream made of copies of the one of picture_info_test
+ * player_test                 on small streams: copies of the one of picture_info_test, and of a MVC one
  * player_test <file> [views]  on a file, with all its views if there is a second argument
  *
  * Exit code is the number of failed checks.
@@ -18,6 +18,7 @@
 #include "colour.h"
 #include "player.h"
 #include "picture_info_stream.h"
+#include "mvc_stream.h"
 
 #define COPIES 10
 #define COPY_FRAMES 12
@@ -214,6 +215,10 @@ static void test_stream(const char *path, const Reference *ref, bool all_views, 
 
     PlayerStatus s = wait_player(p, 0);
     CHECK(s.num_frames == ref->count, "%d frames instead of %d", s.num_frames, ref->count);
+    if (s.num_frames != ref->count) {
+        player_close(&p);
+        return;
+    }
     check_frame(p, ref, 0, "open");
     test_play(p, ref);
     test_clock(p);
@@ -228,11 +233,87 @@ static void test_stream(const char *path, const Reference *ref, bool all_views, 
 
 
 /* ---------------------------------------------------------------------------------------------------------------
- * Small stream
+ * Views
+ * --------------------------------------------------------------------------------------------------------------- */
+
+/* the current frame, with all its views or at least the base one. Returns the number of views */
+static int check_views(Player *p, const Reference *base, const Reference *all, bool all_views, int number, const char *what) {
+    const PlayerStatus s = wait_player(p, 0);
+    CHECK(s.position == number, "%s: at frame %d instead of %d", what, s.position, number);
+    const Frame *f = player_acquire_frame(p);
+    if (!f) {
+        CHECK(false, "%s: no frame", what);
+        return 0;
+    }
+    CHECK(hash_picture(0xcbf29ce484222325u, &f->views[0]) == base->hashes[f->number], "%s: wrong base view in frame %d", what, f->number);
+    if (all_views) CHECK(hash_frame(f) == all->hashes[f->number], "%s: wrong views in frame %d", what, f->number);
+    const int num_views = f->info.num_views;
+    player_release_frame(p, f);
+    return num_views;
+}
+
+/* turns the non-base views on and off */
+static void test_views(const char *path, const Reference *base, const Reference *all) {
+    char error[256];
+    Player *p = player_open(path, NULL, error, sizeof(error));
+    CHECK(p, "%s: %s", path, error);
+    if (!p) return;
+    PlayerStatus s = wait_player(p, 0);
+    CHECK(s.multiview, "the views are not detected");
+    CHECK(base->count == all->count && s.num_frames == base->count, "%d, %d and %d frames", base->count, all->count, s.num_frames);
+    if (base->count != all->count || s.num_frames != base->count) {
+        player_close(&p);
+        return;
+    }
+
+    int number = base->count / 2;
+    player_seek(p, number, PLAYER_SEEK_EXACT);
+    CHECK(check_views(p, base, all, false, number, "base view") == 1, "there are other views");
+    player_set_all_views(p, true);
+    CHECK(check_views(p, base, all, true, number, "views on") > 1, "the other views are missing");
+
+    /* playing on without the other views: they stop being decoded after some time if there is another IDR picture */
+    player_set_all_views(p, false);
+    int views = 0;
+    for (int n = number; n < base->count; n++) {
+        views = check_views(p, base, all, false, n, "views off");
+        if (n < base->count - 1) player_step(p, 1);
+    }
+    if (base->count == COPIES * MVC_STREAM_FRAMES) CHECK(views == 1, "the other views are still decoded");
+
+    /* at any time, even while it is decoding */
+    bool on = false;
+    for (int i = 0; i < 100; i++) {
+        if (rand() % 2) player_seek(p, number = rand() % base->count, PLAYER_SEEK_EXACT);
+        else            number = s.position;
+        if (rand() % 2) player_set_all_views(p, on = !on);
+        if (rand() % 3 == 0) player_set_all_views(p, on = !on);
+        player_seek(p, number, PLAYER_SEEK_EXACT);
+        if (rand() % 3 == 0) continue;
+        check_views(p, base, all, on, number, "random switch");
+        player_get_status(p, &s);
+    }
+    player_get_status(p, &s);
+    CHECK(!s.error[0], "%s", s.error);
+    player_close(&p);
+}
+
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * Small streams
  * --------------------------------------------------------------------------------------------------------------- */
 
 static void write_file(const char *path, const uint8_t *data, size_t size) {
     CHECK(SDL_SaveFile(path, data, size), "%s", SDL_GetError());
+}
+
+/* writes a file with COPIES times a stream, and returns its content */
+static uint8_t *make_copies(const char *path, const uint8_t *one, size_t one_size, size_t *size) {
+    *size = COPIES * one_size;
+    uint8_t *data = malloc(*size);
+    for (int i = 0; i < COPIES; i++) memcpy(data + i * one_size, one, one_size);
+    write_file(path, data, *size);
+    return data;
 }
 
 /* an error in the middle of a copy: the frames after it are skipped up to the next copy */
@@ -374,6 +455,11 @@ int main(int argc, char *argv[]) {
         if (!data) return 1;
         Reference ref = decode_all(data, size, argc > 2);
         test_stream(argv[1], &ref, argc > 2, 0, 20);
+        if (argc > 2) {
+            Reference base = decode_all(data, size, false);
+            test_views(argv[1], &base, &ref);
+            free(base.hashes);
+        }
         printf("%s: %d frames, %d failed checks\n", argv[1], ref.count, failures);
         free(ref.hashes);
         SDL_free(data);
@@ -383,10 +469,17 @@ int main(int argc, char *argv[]) {
     char path[64];
     snprintf(path, sizeof(path), "player_test_%llu.264", (unsigned long long)SDL_GetPerformanceCounter());
 
-    const size_t size = COPIES * sizeof(stream);
-    uint8_t *data = malloc(size);
-    for (int i = 0; i < COPIES; i++) memcpy(data + i * sizeof(stream), stream, sizeof(stream));
-    write_file(path, data, size);
+    size_t size;
+    uint8_t *data = make_copies(path, mvc_stream, sizeof(mvc_stream), &size);
+    Reference views = decode_all(data, size, true), base = decode_all(data, size, false);
+    CHECK(base.count == COPIES * MVC_STREAM_FRAMES, "%d frames", base.count);
+    test_stream(path, &views, true, 0, 50);
+    test_views(path, &base, &views);
+    free(views.hashes);
+    free(base.hashes);
+    free(data);
+
+    data = make_copies(path, stream, sizeof(stream), &size);
     Reference ref = decode_all(data, size, false);
     CHECK(ref.count == COPIES * COPY_FRAMES, "%d frames", ref.count);
 

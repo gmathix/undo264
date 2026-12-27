@@ -9,7 +9,7 @@
 #include "widgets.h"
 
 
-/* in fullscreen, the controls go away when the mouse has not moved for this time, in seconds */
+/* in fullscreen, the controls go away when nothing has asked for them for this time, in seconds */
 #define HIDE_DELAY 2.0
 
 /* the status only tells that a frame is being decoded if it takes longer than this, in seconds */
@@ -18,9 +18,15 @@
 static const double SPEEDS[]      = { 0.1, 0.25, 0.5, 1, 1.5, 2, 4 };
 static const double FRAME_RATES[] = { 24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50, 60000.0 / 1001, 60 };
 
+static const char *const OUTPUT_NAMES[VIDEO_NUM_MODES] = {
+    [VIDEO_BASE_VIEW]       = "Base view",
+    [VIDEO_ROW_INTERLEAVED] = "Row-interleaved (3D screen)",
+    [VIDEO_BLEND]           = "Blend of both views",
+};
+
 static SDL_Window *gui_window;
 static float       gui_scale;
-static double      mouse_moved_at;
+static double      controls_shown_at;
 static double      ready_at;
 
 
@@ -87,17 +93,26 @@ static void handle_shortcuts(App *app) {
     if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_W)) app_close_file(app);
     if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_Q)) app_quit(app);
     if (igIsKeyPressed_Bool(ImGuiKey_F11, false))            app_toggle_fullscreen(app);
+    if (igIsKeyPressed_Bool(ImGuiKey_V, false) || igIsKeyPressed_Bool(ImGuiKey_X, false)) {
+        if (igIsKeyPressed_Bool(ImGuiKey_V, false)) app_next_output(app);
+        else                                        app_toggle_swap_eyes(app);
+        controls_shown_at = igGetTime();  // they tell what the output is now
+    }
     if (igIsKeyPressed_Bool(ImGuiKey_Escape, false)) {
         app_dismiss_message(app);
         if (app->fullscreen) app_toggle_fullscreen(app);
     }
 
     if (igIsKeyPressed_Bool(ImGuiKey_Space, false)) app_toggle_play(app);
-    if (igIsKeyPressed_Bool(ImGuiKey_LeftArrow, true)) {
-        app_step(app, -1, !igIsKeyPressed_Bool(ImGuiKey_LeftArrow, false));
-    }
-    if (igIsKeyPressed_Bool(ImGuiKey_RightArrow, true)) {
-        app_step(app, 1, !igIsKeyPressed_Bool(ImGuiKey_RightArrow, false));
+    for (int direction = -1; direction <= 1; direction += 2) {
+        const ImGuiKey key = direction < 0 ? ImGuiKey_LeftArrow : ImGuiKey_RightArrow;
+        if (!igIsKeyPressed_Bool(key, true)) continue;
+        if (igGetIO_Nil()->KeyCtrl) {
+            app_step_shift(app, direction);
+            controls_shown_at = igGetTime();
+        } else {
+            app_step(app, direction, !igIsKeyPressed_Bool(key, false));
+        }
     }
     if (igIsKeyPressed_Bool(ImGuiKey_Home, false)) app_seek(app, 0);
     if (igIsKeyPressed_Bool(ImGuiKey_End, false))  app_seek(app, last);
@@ -122,6 +137,24 @@ static void frame_rate_items(App *app) {
         format_fps(label, sizeof(label), FRAME_RATES[i]);
         if (igMenuItem_Bool(label, NULL, app->status.fps_override == FRAME_RATES[i], true)) app_set_fps(app, FRAME_RATES[i]);
     }
+}
+
+static void output_items(App *app) {
+    for (int i = 0; i < VIDEO_NUM_MODES; i++) {
+        if (igMenuItem_Bool(OUTPUT_NAMES[i], NULL, app->output == (VideoMode)i, true)) app_set_output(app, i);
+    }
+    igSeparator();
+    if (igMenuItem_Bool("Next output", "V", false, true))         app_next_output(app);
+    if (igMenuItem_Bool("Swap eyes", "X", app->swap_eyes, true)) app_toggle_swap_eyes(app);
+
+    int shift = app->shift;
+    igBeginDisabled(app->shown_output == VIDEO_BASE_VIEW);
+    igSetNextItemWidth(style_scaled(style.shift_width));
+    if (igSliderInt("Shift between the views (Ctrl+Left / Right)", &shift, -app_max_shift(app), app_max_shift(app), "%d px",
+                    ImGuiSliderFlags_AlwaysClamp)) {
+        app_set_shift(app, shift);
+    }
+    igEndDisabled();
 }
 
 static void menu_bar(App *app) {
@@ -154,6 +187,10 @@ static void menu_bar(App *app) {
     }
     if (igBeginMenu("View", true)) {
         if (igMenuItem_Bool("Fullscreen", "F11", app->fullscreen, true)) app_toggle_fullscreen(app);
+        if (igBeginMenu("MVC output", app->status.multiview)) {
+            output_items(app);
+            igEndMenu();
+        }
         igEndMenu();
     }
     igEndMainMenuBar();
@@ -205,6 +242,16 @@ static void status_text(const App *app) {
             snprintf(text + len, sizeof(text) - len, "   real speed: %.2fx", s->shown_fps / s->fps);
         }
         widget_text(text, style.text_dim);
+        if (s->multiview) {
+            igSameLine(0, -1);
+            if (app->output_issue) widget_text(app->output_issue, style.warning);
+            else {
+                int len = snprintf(text, sizeof(text), "MVC: %s%s", OUTPUT_NAMES[app->shown_output],
+                                   app->swap_eyes && app->shown_output == VIDEO_ROW_INTERLEAVED ? ", eyes swapped" : "");
+                if (app->shown_output != VIDEO_BASE_VIEW) snprintf(text + len, sizeof(text) - len, ", shift %d px", app->shift);
+                widget_text(text, style.text);
+            }
+        }
         if (s->error[0]) igSameLine(0, -1);
     }
     if (s->error[0] && !s->failed) widget_text(s->error, style.error);
@@ -271,11 +318,11 @@ VideoRect gui_update(App *app) {
 
     if (io->MouseDelta.x != 0 || io->MouseDelta.y != 0 || igIsAnyItemActive() || !app->fullscreen
         || igIsPopupOpen_Str("", ImGuiPopupFlags_AnyPopup)) {
-        mouse_moved_at = igGetTime();
+        controls_shown_at = igGetTime();
     }
-    const bool visible = igGetTime() - mouse_moved_at < HIDE_DELAY;
-
     handle_shortcuts(app);
+    const bool visible = igGetTime() - controls_shown_at < HIDE_DELAY;
+
     const ImGuiViewport *viewport = igGetMainViewport();
     ImVec2_c pos = viewport->Pos, size = viewport->Size;
     if (visible) {

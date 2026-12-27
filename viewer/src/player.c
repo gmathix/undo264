@@ -42,6 +42,7 @@ struct Player {
 
     /* only used by the decoding thread */
     Undo264Decoder *dec;
+    bool dec_all_views;            // what it was opened for. all_views is what is wanted
     const uint8_t *nal;            // next NAL unit to decode
     bool draining;                 // no more NAL unit to decode before the next seek, only frames to fetch
     int  run_end;                  // when draining: the frames up to this one will not come out
@@ -51,6 +52,9 @@ struct Player {
     SDL_Mutex     *mutex;
     SDL_Condition *wake;           // there may be something to decode
     bool quit;
+
+    bool all_views;
+    unsigned serial;               // of the last frame
 
     int  position;
     bool decoding;                 // the decoder is somewhere in the stream, and next is where. Written by its thread
@@ -141,6 +145,14 @@ static int cache_capacity(const Player *p, size_t frame_size) {
     return frames < MIN_CACHED_FRAMES ? MIN_CACHED_FRAMES : frames > MAX_CACHED_FRAMES ? MAX_CACHED_FRAMES : (int)frames;
 }
 
+/* i is an index in p->cached */
+static void cache_evict(Player *p, int i) {
+    Frame *evicted = p->cached[i];
+    p->cached[i] = p->cached[--p->num_cached];
+    p->frames[evicted->number] = NULL;
+    unref_frame(p, evicted);
+}
+
 /* takes over the reference of the caller */
 static void cache_insert(Player *p, Frame *frame) {
     p->frames[frame->number] = frame;
@@ -154,10 +166,7 @@ static void cache_insert(Player *p, Frame *frame) {
         for (int i = 1; i < p->num_cached; i++) {
             if (abs(p->cached[i]->number - p->position) > abs(p->cached[furthest]->number - p->position)) furthest = i;
         }
-        Frame *evicted = p->cached[furthest];
-        p->cached[furthest] = p->cached[--p->num_cached];
-        p->frames[evicted->number] = NULL;
-        unref_frame(p, evicted);
+        cache_evict(p, furthest);
     }
 }
 
@@ -204,14 +213,42 @@ static int decoding_goal(const Player *p) {
     return n < p->stream.num_aus && p->decoding && p->next < n ? n : -1;
 }
 
-/* can the decoder get to a frame by going on? If not, or if there is a sync on the way, it has to jump */
+/* can the decoder get to a frame by going on? If not, or if there is a sync on the way, it has to jump. The mutex is
+ * locked */
 static bool can_decode_on(const Player *p, int goal) {
-    const size_t sync = p->stream.aus[stream_sync_before(&p->stream, goal)];
-    return p->decoding && p->next <= goal && sync <= (size_t)(p->nal - p->stream.data);
+    const int sync = stream_sync_before(&p->stream, goal);
+    if (p->all_views && !p->dec_all_views) return false;
+    if (!p->all_views && p->dec_all_views && p->next == sync) return false;  // the time to change without losing anything
+    return p->decoding && p->next <= goal && p->stream.aus[sync] <= (size_t)(p->nal - p->stream.data);
 }
 
-static void jump_to_sync(Player *p, int sync) {
+static Undo264Decoder *open_decoder(bool all_views) {
+    Undo264Settings settings;
+    undo264_default_settings(&settings);
+    settings.all_views = all_views;
+    return undo264_alloc(&settings);
+}
+
+/* the views to decode are chosen when a decoder is opened */
+static void change_views(Player *p, bool all_views) {
+    Undo264Decoder *dec = open_decoder(all_views);
+    if (dec) {
+        undo264_free(&p->dec);
+        p->dec = dec;
+    }
+    SDL_LockMutex(p->mutex);
+    if (dec) {
+        p->dec_all_views = all_views;
+    } else {
+        p->all_views = p->dec_all_views;
+        snprintf(p->error, sizeof(p->error), "out of memory");
+    }
+    SDL_UnlockMutex(p->mutex);
+}
+
+static void jump_to_sync(Player *p, int sync, bool all_views) {
     const uint8_t *end = p->stream.data + p->stream.size;
+    if (all_views != p->dec_all_views) change_views(p, all_views);
     undo264_reset(p->dec);
 
     /* The parameter sets the decoder knows can be missing, or come from later in the stream: send all those that precede.
@@ -250,6 +287,7 @@ static void take_frame(Player *p, const Undo264FrameInfo *info) {
     if (frame) {
         frame->number = number;
         frame->info   = *info;
+        frame->all_views = p->dec_all_views;
         uint8_t *dst  = frame->samples;
         for (int v = 0; v < info->num_views; v++) {
             frame->views[v] = views[v];
@@ -259,7 +297,10 @@ static void take_frame(Player *p, const Undo264FrameInfo *info) {
 
     SDL_LockMutex(p->mutex);
     p->next++;
-    if (frame) {
+    if (p->all_views && !p->dec_all_views) {
+        if (frame) unref_frame(p, frame);  // it has just become useless
+    } else if (frame) {
+        frame->serial = ++p->serial;
         p->absent[number] = false;
         cache_insert(p, frame);
     } else if (wanted) {
@@ -279,7 +320,8 @@ static void decode_step(Player *p) {
 
     if (p->draining) {
         SDL_LockMutex(p->mutex);
-        mark_absent(p, p->next, p->run_end);
+        /* the frames that are lost with all the views may not be without them, and the other way round */
+        if (p->all_views == p->dec_all_views) mark_absent(p, p->next, p->run_end);
         p->decoding = false;
         SDL_UnlockMutex(p->mutex);
         return;
@@ -297,7 +339,9 @@ static void decode_step(Player *p) {
         p->run_end = stream_sync_after(&p->stream, au);
 
         SDL_LockMutex(p->mutex);
-        snprintf(p->error, sizeof(p->error), "access unit %d: %s", au, undo264_error_message(p->dec));
+        if (p->all_views == p->dec_all_views) {
+            snprintf(p->error, sizeof(p->error), "access unit %d: %s", au, undo264_error_message(p->dec));
+        }
         SDL_UnlockMutex(p->mutex);
     }
     undo264_flush(p->dec);
@@ -315,10 +359,11 @@ static int decoding_thread(void *arg) {
             continue;
         }
         const bool decode_on = can_decode_on(p, goal);
+        const bool all_views = p->all_views;
         SDL_UnlockMutex(p->mutex);
 
         if (decode_on) decode_step(p);
-        else           jump_to_sync(p, stream_sync_before(&p->stream, goal));
+        else           jump_to_sync(p, stream_sync_before(&p->stream, goal), all_views);
 
         SDL_LockMutex(p->mutex);
     }
@@ -342,13 +387,10 @@ Player *player_open(const char *path, const PlayerOptions *options, char *error,
         return NULL;
     }
 
-    Undo264Settings settings;
-    undo264_default_settings(&settings);
-    settings.all_views = options && options->all_views;
-
     p->cache_size = options && options->cache_size ? options->cache_size : DEFAULT_CACHE_SIZE;
     p->speed  = 1;
-    p->dec    = undo264_alloc(&settings);
+    p->all_views = p->dec_all_views = options && options->all_views;
+    p->dec    = open_decoder(p->all_views);
     p->frames = calloc(p->stream.num_aus, sizeof(*p->frames));
     p->absent = calloc(p->stream.num_aus, sizeof(*p->absent));
     p->mutex  = SDL_CreateMutex();
@@ -447,6 +489,23 @@ void player_set_fps(Player *p, double fps) {
     SDL_UnlockMutex(p->mutex);
 }
 
+void player_set_all_views(Player *p, bool all_views) {
+    SDL_LockMutex(p->mutex);
+    if (p->stream.multiview && all_views != p->all_views) {
+        p->all_views = all_views;
+        if (all_views) {
+            for (int i = p->num_cached - 1; i >= 0; i--) {
+                if (!p->cached[i]->all_views) cache_evict(p, i);
+            }
+        }
+        memset(p->absent, 0, p->stream.num_aus * sizeof(*p->absent));
+        p->error[0] = '\0';
+        restart_clock(p);
+        SDL_SignalCondition(p->wake);
+    }
+    SDL_UnlockMutex(p->mutex);
+}
+
 
 static double current_fps(const Player *p) {
     return p->fps_override > 0 ? p->fps_override : p->stream_fps > 0 ? p->stream_fps : DEFAULT_FPS;
@@ -507,6 +566,7 @@ void player_get_status(Player *p, PlayerStatus *status) {
     *status = (PlayerStatus) {
         .position     = p->position,
         .num_frames   = p->stream.num_aus,
+        .multiview    = p->stream.multiview,
         .ready        = p->frames[p->position] != NULL,
         .failed       = p->absent[p->position],  // the position only stays on an absent frame if there is no other
         .decoding     = p->next,

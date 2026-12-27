@@ -18,6 +18,7 @@ enum {
     NAL_PREFIX     = 14,
     NAL_SUBSET_SPS = 15,
     NAL_RESERVED18 = 18,
+    NAL_SLICE_EXT  = 20,
 };
 
 
@@ -62,6 +63,9 @@ static bool index_stream(Stream *s) {
             s->aus[s->num_aus++] = opening ? (size_t)(opening - s->data) : offset;
         }
         opening = NULL;
+
+        /* svc_extension_flag comes first: the other extension that uses these NAL units is not MVC */
+        if (type == NAL_SLICE_EXT && nal + 1 < end && !(nal[1] & 0x80)) s->multiview = true;
     }
     return true;
 }
