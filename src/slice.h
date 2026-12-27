@@ -207,6 +207,24 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     uint32_t slice_type = read_ue(br);
     uint32_t pps_id     = read_ue(br);
 
+    DEC_CHECK(ctx, slice_type <= SLICE_SI_BIS, UNDO264_ERR_BITSTREAM, "slice_type out of range (0-9): %u", slice_type);
+    DEC_CHECK(ctx, pps_id < MAX_PPS_COUNT && ps->pps_list[pps_id], UNDO264_ERR_BITSTREAM, "slice with an unknown PPS: %u", pps_id);
+    PPS *pps = ps->pps_list[pps_id];
+    SPS *sps = ps_get_sps(ps, pps, ext);
+    DEC_CHECK(ctx, sps, UNDO264_ERR_BITSTREAM, "slice with an unknown SPS: %u (PPS %u)", pps->sps_id, pps_id);
+
+    /* G.7.4.1.1: in a coded slice extension IdrPicFlag is the opposite of non_idr_flag */
+    bool idr_pic_flag = ext ? !nal_unit->mvc.non_idr_flag : nal_unit->type == NAL_CODED_SLICE_OF_IDR_PICTURE;
+
+    if (first_mb == 0) activate_sps(ctx, sps, !ext, idr_pic_flag);
+    /* the views share the format of the base view, and it can not change between two slices of a picture */
+    DEC_CHECK(ctx, ctx->pic_pool_initialized && (int)sps->pic_width_in_mbs == ctx->mb_width &&
+                   (int)sps->pic_height_in_map_units == ctx->mb_height &&
+                   sps->chroma_format_idc == ps->sps->chroma_format_idc, UNDO264_ERR_BITSTREAM,
+        "the SPS of the slice (%u) does not have the picture format of the active one", sps->sps_id);
+    DEC_CHECK(ctx, first_mb < (uint32_t)ctx->num_mbs, UNDO264_ERR_BITSTREAM, "first_mb_in_slice out of range (0-%d): %u",
+        ctx->num_mbs - 1, first_mb);
+
     if (first_mb == 0) {
         ctx->curr_pic = pic_pool_get(ctx->pool, ctx);
         DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO264_ERR_LIMIT, "no free picture in the pool (corrupted stream?)");
@@ -228,16 +246,12 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
     bool si_slice = IS_SI_SLICE(sh->slice_type);
 
 
-    PPS *pps = ps->pps_list[sh->pps_id];
-    SPS *sps = ps_get_sps(ps, pps, ext);
-
     sh->pps = pps;
     sh->sps = sps;
     ps_activate_scaling(ctx, sps, pps);
     ctx->maxFrameNum = 1 << sps->log2_max_frame_num; // the one of the SPS of the view of this slice
 
-    /* G.7.4.1.1: in a coded slice extension IdrPicFlag is the opposite of non_idr_flag */
-    sh->idr_pic_flag = ext ? !nal_unit->mvc.non_idr_flag : nal_unit->type == NAL_CODED_SLICE_OF_IDR_PICTURE;
+    sh->idr_pic_flag = idr_pic_flag;
 
 
 

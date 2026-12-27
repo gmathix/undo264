@@ -127,9 +127,6 @@ static int ltPicNum(const DPB *dpb, Picture **lX, int idx, int maxLtIdx) {
 }
 
 void derive_poc(DPB *dpb, Picture *pic) {
-    if (dpb->maxPocLsb == -1) {
-        dpb->maxPocLsb = 1 << (pic->sh->sps->log2_max_poc_lsb_minus4 + 4);
-    }
     if (pic->sh->sps->poc_type == 0) {
         /* most used, provides the most flexibility for complex GOP
          * and handles reordering and gaps in frame numbers gracefully
@@ -139,12 +136,13 @@ void derive_poc(DPB *dpb, Picture *pic) {
             dpb->prevPocLsb = 0;
             dpb->prevPocMsb = 0;
         }
+        int maxPocLsb = 1 << pic->sh->sps->log2_max_poc_lsb;
         int curr_poc_lsb = pic->sh->poc_lsb;
         int pocMsb;
-        if (curr_poc_lsb < dpb->prevPocLsb && dpb->prevPocLsb - curr_poc_lsb >= dpb->maxPocLsb / 2) {
-            pocMsb = dpb->prevPocMsb + dpb->maxPocLsb;
-        } else if (curr_poc_lsb > dpb->prevPocLsb && curr_poc_lsb - dpb->prevPocLsb > dpb->maxPocLsb / 2) {
-            pocMsb = dpb->prevPocMsb - dpb->maxPocLsb;
+        if (curr_poc_lsb < dpb->prevPocLsb && dpb->prevPocLsb - curr_poc_lsb >= maxPocLsb / 2) {
+            pocMsb = dpb->prevPocMsb + maxPocLsb;
+        } else if (curr_poc_lsb > dpb->prevPocLsb && curr_poc_lsb - dpb->prevPocLsb > maxPocLsb / 2) {
+            pocMsb = dpb->prevPocMsb - maxPocLsb;
         } else {
             pocMsb = dpb->prevPocMsb;
         }
@@ -921,7 +919,7 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
 /** ==================== MISC UTILS ==================== **/
 
 /** table A-1 in Annex A (page 292) */
-static int get_dpb_size_in_pictures(SPS *sps, Undo264Context *ctx) {
+static int get_dpb_size_in_pictures(const SPS *sps, Undo264Context *ctx) {
     int size_mbs = sps->pic_width_in_mbs * sps->pic_height_in_map_units;
 
     int size = 0; // max dpb size in macroblocks
@@ -979,6 +977,20 @@ void dpb_flush(DPB *dpb) {
 	}
 }
 
+void dpb_adapt_size(DPB *dpb, const SPS *sps) {
+    int slots_size = get_dpb_size_in_pictures(sps, dpb->ctx) + 1;
+    if (slots_size == dpb->slots_size) return;
+
+    Picture **slots = calloc_check(slots_size, sizeof(Picture*), dpb->ctx);
+    dpb_flush(dpb);
+    free(dpb->slots);
+    dpb->slots      = slots;
+    dpb->slots_size = slots_size;
+    dpb->fullness   = 0;
+    dpb->prevPic    = NULL;
+    LOG_INFO(dpb->ctx, "view %d: DPB of %d frames now", dpb->view_idx, slots_size - 1);
+}
+
 void dpb_reset(DPB *dpb) {
     for (int i = 0; i < dpb->slots_size; i++) {
         if (dpb->slots[i]) pic_pool_getback(dpb->slots[i], dpb->ctx->pool);
@@ -997,7 +1009,6 @@ void dpb_reset(DPB *dpb) {
     dpb->mmco_5_prev_occured  = false;
     dpb->prevPocMsb           = 0;
     dpb->prevPocLsb           = 0;
-    dpb->maxPocLsb            = -1;
     dpb->curr_pic_dpb_id      = 1;
 }
 

@@ -159,6 +159,10 @@ typedef struct Undo264Context {
 void decoder_free_metadata(Undo264Context *ctx);
 void decoder_alloc_metadata(Undo264Context *ctx);
 
+/* called at the start of each picture with the SPS its first slice refers to, once the view of the slice is current */
+struct SPS;
+void activate_sps(Undo264Context *ctx, const struct SPS *sps, bool base_view, bool idr);
+
 void *calloc_check(size_t nb, size_t size, Undo264Context *ctx);
 
 

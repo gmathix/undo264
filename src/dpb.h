@@ -36,7 +36,6 @@ typedef struct DPB {
 
     int prevPocMsb;
     int prevPocLsb;
-    int maxPocLsb;
 
     int curr_pic_dpb_id; // assign a unique id to each picture currently present in the DPB slots
                          // value 0 is reserved to EMPTY_PIC
@@ -102,8 +101,6 @@ static always_inline DPB *make_dpb(Undo264Context *ctx) {
     dpb->lists_size = 1+MAX_NUM_REF_PICTURES+1;
     dpb->fullness = 0;
 
-    dpb->maxPocLsb = -1;
-
     dpb->curr_pic_dpb_id = 1;
     dpb->view_idx = 0;
     dpb->pic_id_base = 0;
@@ -130,6 +127,7 @@ void dec_ref_pic_marking(DPB *dpb, struct Slice *slice, BitReader *br);
 
 void dpb_init(DPB *dpb, SPS *sps);
 void dpb_flush(DPB *dpb); // outputs every picture
+void dpb_adapt_size(DPB *dpb, const SPS *sps); // at an IDR picture: if the size has to change, outputs every picture and reallocates
 void dpb_reset(DPB *dpb); // drops every picture without outputting it, back to the state that dpb_init() leaves
 void dpb_free(DPB *dpb);
 

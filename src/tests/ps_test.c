@@ -169,9 +169,20 @@ static void test_subset_sps(Undo264Context *ctx) {
     SpsDesc base = { .profile = 100, .sps_id = 0, .vui = 0 };
     memset(&w, 0, sizeof w); put_sps_data(&w, &base); n = finish(&w);
     CHECK_(run(ctx, decode_sps, &w, n) == 0, "base SPS failed: %s", ctx->err.msg);
+    SPS *first = ps->sps_list[0];
+    CHECK_(first && first->log2_max_frame_num == 8 && ps->sps == NULL, "a SPS is stored, but only a picture activates it");
+    ps_set_active_sps(ps, first);
+
+    /* sent again: the stored one is replaced, the active one is a copy that stays valid */
+    base.vui = 1; base.max_dec_frame_buffering = 5;
+    memset(&w, 0, sizeof w); put_sps_data(&w, &base); n = finish(&w);
+    CHECK_(run(ctx, decode_sps, &w, n) == 0 && ps->sps_list[0]->max_dec_frame_buffering == 5 &&
+           ps->sps->max_dec_frame_buffering == 0, "SPS sent again");
+    SPS *stored = ps->sps_list[0];
+
+    /* truncated: the stored one is kept, and what was parsed is not leaked */
+    CHECK_(run(ctx, decode_sps, &w, 5) == UNDO264_ERR_BITSTREAM && ps->sps_list[0] == stored, "truncated SPS");
     SPS *active = ps->sps;
-    int maxFrameNum = ctx->maxFrameNum;
-    CHECK_(active && ps->sps_list[0] == active && maxFrameNum == 1 << 8, "base SPS state");
 
     /* subset SPS: Stereo High, id 3, 3 views, with a VUI that has HRD parameters in front of the extension */
     SpsDesc ss = { .profile = PROFILE_STEREO_HIGH, .sps_id = 3, .vui = 1, .max_dec_frame_buffering = 6 };
@@ -181,7 +192,6 @@ static void test_subset_sps(Undo264Context *ctx) {
     SubsetSPS *s = ps->subset_sps_list[3];
     CHECK_(s != NULL, "subset SPS not stored");
     CHECK_(ps->sps == active && ps->sps_list[3] == NULL, "subset SPS leaked into the SPS list / active SPS");
-    CHECK_(ctx->maxFrameNum == maxFrameNum, "subset SPS changed ctx->maxFrameNum");
     CHECK_(ps->generation != gen, "generation not incremented");
     if (s) {
         CHECK_(s->sps.profile_idc == 128 && s->sps.sps_id == 3 && s->sps.pic_width_in_mbs == 6, "sps data");
@@ -226,7 +236,7 @@ static void test_subset_sps(Undo264Context *ctx) {
     SpsDesc bad = { .profile = PROFILE_STEREO_HIGH, .sps_id = 1 };
     memset(&w, 0, sizeof w); put_sps_data(&w, &bad); n = finish(&w);
     CHECK_(run(ctx, decode_sps, &w, n) == UNDO264_ERR_UNSUPPORTED, "profile 128 in a NAL 7 SPS must be unsupported");
-    ps->sps = active;   // that failed parse installed itself, like any failing SPS did before
+    CHECK_(ps->sps_list[1] == NULL, "a rejected SPS must not be stored");
 }
 
 static void test_pps_and_scaling(Undo264Context *ctx) {
@@ -339,9 +349,11 @@ static void test_stream(Undo264Context *ctx, const char *arg) {
                 decode_sps(ctx);
                 nsps++;
                 CHECK_(!more_rbsp_data(ctx->br), "%s: SPS %d not consumed up to the trailing bits", path, nsps);
+                bitreader_init(ctx->br, nal_payload(nal), nal_payload_size(nal));
+                bitreader_skip_bits(ctx->br, 24); // profile, constraint flags, level
+                int max_dfb = ctx->ps->sps_list[read_ue(ctx->br)]->max_dec_frame_buffering;
                 if (expected >= 0)
-                    CHECK_(ctx->ps->sps->max_dec_frame_buffering == expected, "%s: max_dec_frame_buffering %d, expected %d",
-                           path, ctx->ps->sps->max_dec_frame_buffering, expected);
+                    CHECK_(max_dfb == expected, "%s: max_dec_frame_buffering %d, expected %d", path, max_dfb, expected);
             } else {
                 CHECK_(0, "%s: SPS failed: %s", path, ctx->err.msg);
             }
@@ -355,7 +367,10 @@ int main(int argc, char **argv) {
     Undo264Decoder *dec = undo264_alloc(NULL);
     if (!dec) return 255;
     Undo264Context *ctx = (Undo264Context *)dec;
-    ctx->jmp_armed = 1;
+    /* as undo264_decode_nal() does: reading past the end of a parameter set is an error, instead of zeros forever */
+    ctx->br->err       = &ctx->err;
+    ctx->br->err_jmp   = &ctx->err_jmp;
+    ctx->br->jmp_armed = true;
 
     test_subset_sps(ctx);
     test_pps_and_scaling(ctx);

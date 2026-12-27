@@ -219,25 +219,7 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
     switch (nal_unit->type) {
         case NAL_SEI: return 0;
         case NAL_SPS:
-            decode_sps(ctx);
-            /* not just the number of MBs: the picture strides and the neighbor tables depend on the width */
-            if (!ctx->pic_pool_initialized ||
-                (int)ctx->ps->sps->pic_width_in_mbs        != ctx->mb_width ||
-                (int)ctx->ps->sps->pic_height_in_map_units != ctx->mb_height) {
-                mvc_reset_views(ctx); // also makes the base view current
-                if (ctx->dpb->initialized) {
-                    dpb_flush(ctx->dpb);
-                    dpb_free(ctx->dpb);
-                    ctx->dpb = make_dpb(ctx);
-                    mvc_set_base_dpb(ctx, ctx->dpb);
-                }
-                dpb_init(ctx->dpb, ctx->ps->sps);
-
-                pic_pool_init(ctx->pool, ctx);
-                LOG_INFO(ctx, "new picture size: %dx%d macroblocks, DPB of %d frames", ctx->mb_width, ctx->mb_height,
-                    ctx->dpb->slots_size - 1);
-            }
-
+            decode_sps(ctx); // used from the next picture that refers to it, see activate_sps()
             return 0;
         case NAL_PPS: {
             decode_pps(ctx);
@@ -477,6 +459,41 @@ PRIVATE void decoder_alloc_metadata(Undo264Context *ctx) {
 PRIVATE void decoder_free_metadata(Undo264Context *ctx) {
     free(ctx->mb_metadata);
     free(ctx->total_coeffs);
+    ctx->mb_metadata = NULL;
+    ctx->total_coeffs = NULL;
+    ctx->mb_metadata_initialized = false;
+}
+
+/* 7.4.1.2.1: a SPS becomes active when a picture refers to it, not when it is received. A stream can send several of
+ * them before the one that it uses, and send again the active one, or another one, between any two pictures */
+PRIVATE void activate_sps(Undo264Context *ctx, const SPS *sps, bool base_view, bool idr) {
+    if (base_view) {
+        /* not just the number of MBs: the picture strides and the neighbor tables depend on the width */
+        bool new_format = !ctx->pic_pool_initialized ||
+            (int)sps->pic_width_in_mbs        != ctx->mb_width ||
+            (int)sps->pic_height_in_map_units != ctx->mb_height ||
+            sps->chroma_format_idc            != ctx->ps->sps->chroma_format_idc;
+        ps_set_active_sps(ctx->ps, sps);
+
+        if (new_format) {
+            mvc_reset_views(ctx); // also makes the base view current
+            if (ctx->dpb->initialized) {
+                dpb_flush(ctx->dpb);
+                dpb_free(ctx->dpb);
+                ctx->dpb = make_dpb(ctx);
+                mvc_set_base_dpb(ctx, ctx->dpb);
+            }
+            dpb_init(ctx->dpb, ctx->ps->sps);
+
+            pic_pool_init(ctx->pool, ctx);
+            LOG_INFO(ctx, "new picture size: %dx%d macroblocks, DPB of %d frames", ctx->mb_width, ctx->mb_height,
+                ctx->dpb->slots_size - 1);
+            return;
+        }
+    }
+
+    /* same pictures, but another level or max_dec_frame_buffering. The pool grows by itself if it has to */
+    if (idr) dpb_adapt_size(ctx->dpb, sps);
 }
 
 PUBLIC void undo264_free(Undo264Decoder **dec) {

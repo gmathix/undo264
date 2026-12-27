@@ -53,12 +53,19 @@ static bool profile_is_supported_mvc(int profile_idc) {
 
 
 #define SPS_PARSED   0
-#define SPS_IGNORED  1  // valid but out of scope subset SPS: nothing was kept, the caller frees it
+#define SPS_IGNORED  1  // valid but out of scope subset SPS
+
+
+/* a zeroed parameter set to parse into. It must be taken out of ps->parsing once it is complete */
+static void *start_parsing(Undo264Context *ctx, size_t size) {
+    free(ctx->ps->parsing);
+    ctx->ps->parsing = NULL;
+    return ctx->ps->parsing = calloc_check(1, size, ctx);
+}
 
 /* seq_parameter_set_data(), 7.3.2.1.1, shared by SPS (subset = false) and subset SPS (subset = true). */
 static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     BitReader *br = ctx->br;
-    ParamSets *ps = ctx->ps;
 
     int profile_idc = read_u(br, 8);
 
@@ -75,13 +82,8 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 
 
     sps->sps_id = read_ue(br);
-    if (sps->sps_id >= MAX_SPS_COUNT) {
-        unsigned bad_id = sps->sps_id;
-        free(sps); // not installed anywhere yet, and DEC_FAIL does not return. (same address for a SubsetSPS)
-        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM,
-            "sps_id %u out of range, max is %d", bad_id, MAX_SPS_COUNT);
-        return SPS_PARSED;
-    }
+    DEC_CHECK(ctx, sps->sps_id < MAX_SPS_COUNT, UNDO264_ERR_BITSTREAM,
+        "sps_id out of range (0-%d): %u", MAX_SPS_COUNT - 1, sps->sps_id);
 
     if (subset) {
         /* The base view of an MVC stream decodes without them: ignore what is out of scope instead of failing */
@@ -90,20 +92,13 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
                 profile_to_string(profile_idc));
             return SPS_IGNORED;
         }
-        free(ps->subset_sps_list[sps->sps_id]);
-        ps->subset_sps_list[sps->sps_id] = (SubsetSPS *) sps;
     } else {
-        free(ps->sps_list[sps->sps_id]);
-        ps->sps_list[sps->sps_id] = sps;
-        ps->sps = sps;
-
         DEC_CHECK(ctx,
             (profile_idc == PROFILE_BASELINE || profile_idc == PROFILE_MAIN ||
              profile_idc == PROFILE_EXTENDED || profile_idc == PROFILE_HIGH),
              UNDO264_ERR_UNSUPPORTED,
              "profile_idc %d (%s) is not supported", profile_idc, profile_to_string(profile_idc));
     }
-    ps->generation++;
 
     sps->profile_idc = profile_idc;
 
@@ -265,14 +260,23 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 
 /* 7.3.2.1.1 */
 int decode_sps(Undo264Context *ctx) {
-    SPS *sps = calloc_check(1, sizeof(SPS), ctx);
+    ParamSets *ps = ctx->ps;
+    SPS *sps = start_parsing(ctx, sizeof(SPS));
 
     parse_sps_data(ctx, sps, false);
 
-    /* kept out of the shared parsing: only the base view's SPS drives these */
-    ctx->maxFrameNum = 1 << (sps->log2_max_frame_num_minus4 + 4);
+    /* it does not become the active SPS yet: that depends on the SPS the next pictures refer to */
+    free(ps->sps_list[sps->sps_id]);
+    ps->sps_list[sps->sps_id] = sps;
+    ps->parsing = NULL;
+    ps->generation++;
 
     return 0;
+}
+
+void ps_set_active_sps(ParamSets *ps, const SPS *sps) {
+    ps->active_sps = *sps;
+    ps->sps = &ps->active_sps;
 }
 
 
@@ -359,13 +363,10 @@ static void parse_sps_mvc_extension(Undo264Context *ctx, SPSMvcExt *mvc) {
 /* 7.3.2.1.3 / G.7.3.2.1.3: subset_seq_parameter_set_rbsp() */
 int decode_subset_sps(Undo264Context *ctx) {
     BitReader *br = ctx->br;
+    ParamSets *ps = ctx->ps;
+    SubsetSPS *ssps = start_parsing(ctx, sizeof(SubsetSPS));
 
-    SubsetSPS *ssps = calloc_check(1, sizeof(SubsetSPS), ctx);
-
-    if (parse_sps_data(ctx, &ssps->sps, true) == SPS_IGNORED) {
-        free(ssps);
-        return 0;
-    }
+    if (parse_sps_data(ctx, &ssps->sps, true) == SPS_IGNORED) return 0;
 
     /* only reached for the profiles of profile_is_supported_mvc(), the others have a different extension */
     unsigned bit_equal_to_one = read_u(br, 1);
@@ -375,6 +376,11 @@ int decode_subset_sps(Undo264Context *ctx) {
     parse_sps_mvc_extension(ctx, &ssps->mvc);
 
     /* mvc_vui_parameters_present_flag and additional_extension2_flag follow, nothing to keep from them */
+
+    free(ps->subset_sps_list[ssps->sps.sps_id]);
+    ps->subset_sps_list[ssps->sps.sps_id] = ssps;
+    ps->parsing = NULL;
+    ps->generation++;
 
     return 0;
 }
@@ -390,14 +396,8 @@ int decode_pps(Undo264Context *ctx) {
         DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "pps id out of range 0-%d: %u", MAX_PPS_COUNT - 1, pps_id);
     }
 
-    PPS *pps = calloc_check(1, sizeof(PPS), ctx);
+    PPS *pps = start_parsing(ctx, sizeof(PPS));
     pps->pps_id = pps_id;
-
-    free(ps->pps_list[pps->pps_id]);
-    ps->pps_list[pps->pps_id] = pps;
-    ps->pps = pps;
-    ps->generation++;
-
 
     /* the PPS refers to a SPS or to a subset SPS depending on the slices that use it (see SubsetSPS),
      * so it is valid if either exists */
@@ -470,6 +470,11 @@ int decode_pps(Undo264Context *ctx) {
         pps->deblocking_filter_control_present_flag, pps->constrained_intra_pred_flag,
         pps->redundant_pic_cnt_present_flag, pps->bottom_field_pic_order_in_frame_present_flag);
 
+    free(ps->pps_list[pps->pps_id]);
+    ps->pps_list[pps->pps_id] = pps;
+    ps->parsing = NULL;
+    ps->generation++;
+
     return 0;
 }
 
@@ -537,7 +542,8 @@ void ps_uninit(ParamSets *ps) {
         ps->pps_list[i] = NULL;
     }
     ps->sps = NULL;
-    ps->pps = NULL;
+    free(ps->parsing);
+    ps->parsing = NULL;
 }
 
 
