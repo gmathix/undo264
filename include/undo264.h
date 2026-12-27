@@ -429,7 +429,8 @@ UNDO264_API const char *undo264_get_dump_header(Undo264Decoder *dec, size_t *len
  * decoded_idx counts the pictures of one view. In the records of non-base views, which can reference pictures of other
  * views, each array of decoded_idx (dpb_status.l0 / l1, ref_dec_idx_l0 / l1) comes with the array of their view_idx
  * (l0_view_idx ..., ref_view_idx_l0 ...). dpb_status.slots only has pictures of the view itself.
- * Concatenating the header and the dumps of all the base view pictures gives a file the viewer can load.
+ * Concatenating the header and the dumps of all the base view pictures gives what the command line decoder writes with
+ * --dump-info.
  * The string is NUL-terminated, *len (if len is not NULL) gets its length without the NUL. It is owned by the
  * decoder and stays valid as long as the picture does. */
 UNDO264_API const char *undo264_get_picture_dump(Undo264Decoder *dec, size_t *len);

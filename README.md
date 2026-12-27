@@ -103,8 +103,7 @@ allowing runtime dispatch with CPU features detection.
 
 # Viewer
 
-The viewer plays streams while undo264 decodes them, and has an inspector that shows how each macroblock is coded. It was
-rewritten in C; the [first one](#python-viewer), in Python, is still there.
+The viewer plays streams while undo264 decodes them, and has an inspector that shows how each macroblock is coded.
 
 ## Player
 
@@ -168,45 +167,6 @@ I opens it, at any time and even while playing. Nothing has to be dumped to a fi
 | Escape            | Clear the selection                       | F1                      | All the controls               |
 
 The inspector is not shown in fullscreen. The panels can be moved; their layout and the theme are saved from one run to the next.
-
-## Python viewer
-
-A viewer app written by Claude Sonnet 5.5 in Python lets you inspect H.264 stream within this decoder's scope
-in an intuitive UI.
-Below is a screenshot of the app in use with numbered callouts explaining how to use the app.  
-![viewer/viewer_screenshot.png](viewer/viewer_screenshot.png)
-1. **Viewport with a selected macroblock**: clicking selects a macroblock and Ctrl+wheel and middle-drag zoom and pan.
-2. **Motion Vectors**: red for MVs pointing to L0 (past) and blue for L1 (future). Can be toggled with M or the button
-   in the top toolbar.
-3. **Top toolbar**: Fit frame to the viewport (F), 1:1 frame ratio (1), draw MB grid (G), draw Slice boundaries (S),
-   and the MV length slider.
-4. **Stream Info tree (left dock)**: the SPS (Sequence Parameter Set), PPS (Picture Parameter Set), Frame Header and Slice Headers
-   of the current frame
-5. **Decoder Picture Buffer (DPB) table (left dock)**: pictures are numbered using their decoded index. Click a reference
-   to highlight the blocks in the current frame that use it, double-click to open its header and jump to it.
-6. **Macroblock Inspector (right dock)**: type, QP, CBP, the partition map (click a partition) for both Intra and Inter
-   macroblocks, and the motion vectors in quarter-pel and pixels.
-7. **Macroblock filters (right dock)**: they highlight macroblocks by type across the frame.
-8. **Transport bar**: with Play, Step, the slider, and return to the active frame after jumping to a
-   reference frame.
-9. **Window menu**: to hide or reopen any dock.
-
-When an Inter macroblock is selected, Shift+Left peeks to the L0 reference block that it uses, by temporarily replacing the
-active frame with the reference frame. Shift+Right does the same for L1.
-More key controls are detailed in the Help>Controls dialog.
-
-
-In order to run the app, a H.264 bitstream has to be decoded with undo264 using the ```--dump-info <out>.json``` option,
-that dumps the stream info necessary to the viewer.  
-Then, run:
-```shell
-pip install -r viewer/requirements.txt
-python3 viewer/viewer.py
-```
-
-One warning: the app indexes all frames in the video file before playing it, which is why I recommend you to use
-short videos (no more than a few minutes) to save you memory, otherwise you will get a very large .json info file,
-and the viewer will consume a lot of memory.
 
 
 # Building
@@ -381,7 +341,7 @@ undo264_free(&dec);
 - `info.vui` tells how the frames are meant to be displayed: frame rate, sample aspect ratio, colour matrix and range.
 - With `settings.dump_info` or `undo264_set_dump_info()`, `undo264_get_picture_info()` tells how each picture was coded:
   parameter sets, slice headers, DPB, and arrays with the type, QP, prediction modes, motion vectors and references of the
-  macroblocks. `undo264_get_picture_dump()` returns the same in JSON, which is what the Python viewer uses.
+  macroblocks. `undo264_get_picture_dump()` returns the same in JSON.
 
 `src/main.c` is a complete example: the command line decoder only uses this API.
 

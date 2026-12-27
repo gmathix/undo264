@@ -279,7 +279,7 @@ void write_picture_json(StrBuf *sb, const Undo264Picture *pic, const Undo264Pict
     for (int i = 0; i < info->num_sps; i++) write_sps_json(sb, &info->sps[i]);
     for (int i = 0; i < info->num_pps; i++) write_pps_json(sb, &info->pps[i]);
 
-    /* decoded_idx and output_idx must come first, the viewer looks for them at the start of the line */
+    /* decoded_idx and output_idx must come first, for the readers that index the file from the start of the lines */
     begin_record(sb, "frame");
     sb_kv_int (sb, "decoded_idx", pic->decode_idx);
     sb_kv_int (sb, "output_idx",  pic->output_idx);
