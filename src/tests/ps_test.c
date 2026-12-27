@@ -182,6 +182,11 @@ static void test_subset_sps(Undo264Context *ctx) {
 
     /* truncated: the stored one is kept, and what was parsed is not leaked */
     CHECK_(run(ctx, decode_sps, &w, 5) == UNDO264_ERR_BITSTREAM && ps->sps_list[0] == stored, "truncated SPS");
+
+    /* out of range: the DPB and the output queue would not have enough room */
+    base.max_dec_frame_buffering = 17;
+    memset(&w, 0, sizeof w); put_sps_data(&w, &base); n = finish(&w);
+    CHECK_(run(ctx, decode_sps, &w, n) == UNDO264_ERR_BITSTREAM && ps->sps_list[0] == stored, "max_dec_frame_buffering = 17");
     SPS *active = ps->sps;
 
     /* subset SPS: Stereo High, id 3, 3 views, with a VUI that has HRD parameters in front of the extension */

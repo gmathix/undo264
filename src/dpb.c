@@ -169,7 +169,7 @@ void derive_poc(DPB *dpb, Picture *pic) {
 
         int prevFrameNum = dpb->prevPic == NULL ? 0 : dpb->prevPic->frame_num;
         int prevFrameNumOffset = 0;
-        if (!pic->sh->idr_pic_flag) {
+        if (!pic->sh->idr_pic_flag && dpb->prevPic) { // no previous picture if the stream does not start with an IDR one
             prevFrameNumOffset = dpb->mmco_5_prev_occured ? 0 : dpb->prevPic->frame_num_offset;
         }
         if (pic->sh->idr_pic_flag) {
@@ -307,6 +307,7 @@ static int bump(DPB *dpb) {
                 idx = i;
             }
         }
+        DEC_CHECK(dpb->ctx, idx != -1, UNDO264_ERR_BITSTREAM, "the DPB is full of reference pictures");
         output_pic(idx, dpb);
     }
 }
@@ -323,7 +324,7 @@ static int sliding_window_marking(SliceHeader *sh, DPB *dpb) {
     }
     if (numShortTerm + numLongTerm == _max(sh->sps->max_num_ref_frames, 1)) {
         int minFrameNumWrap = INT32_MAX;
-        int minIdx = 0;
+        int minIdx = -1;
         for (int i = 0; i < dpb->slots_size; i++) {
             Picture *pic = dpb->slots[i];
             if (pic != NULL && pic->dpb_status == SHORT_TERM_REF && pic->frame_num_wrap < minFrameNumWrap) {
@@ -331,6 +332,7 @@ static int sliding_window_marking(SliceHeader *sh, DPB *dpb) {
                 minIdx = i;
             }
         }
+        DEC_CHECK(dpb->ctx, minIdx != -1, UNDO264_ERR_BITSTREAM, "no short-term reference picture to remove from the DPB");
         dpb->slots[minIdx]->dpb_status = UNUSED_REF;
         LOG_DEBUG(dpb->ctx, "view %d: sliding window, frame_num %d (POC %d) is not a reference anymore",
             dpb->view_idx, dpb->slots[minIdx]->frame_num, dpb->slots[minIdx]->poc);
@@ -783,6 +785,10 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
         uint32_t modif_idc = 0;
         do {
             modif_idc = read_ue(br);
+            /* there should not be more of them than num_ref_idx_active, but the ones past it are harmless as long as they
+             * stay in the list */
+            DEC_CHECK(ctx, modif_idc == 3 || refIdxLX <= MAX_NUM_REF_PICTURES, UNDO264_ERR_BITSTREAM,
+                "too many modifications of RefPicList%d", list);
             if (modif_idc == 0 || modif_idc == 1) {
                 uint32_t abs_diff = read_ue(br) + 1;
                 LOG_DEBUG(ctx, "  RefPicList%d modification: refIdx %d, short-term, abs_diff_pic_num %c%u",

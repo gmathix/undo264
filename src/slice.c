@@ -318,8 +318,6 @@ int CAFUNC(read_ref_idx,
     Macroblock *mb, int list, int pos4x4, int num_ref_active_minus1, SliceHeader *sh, const Undo264Context *ctx) {
 
     #if CABAC
-        (void)num_ref_active_minus1;
-
         int ref_idx = 0;
         long str = 0;
         int8_t ctxIdxInc[16] = {0, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5};
@@ -370,13 +368,16 @@ int CAFUNC(read_ref_idx,
         while (str += str + cabac_get_bit(ctx, 54 + ctxIdxInc[ref_idx]),
                str & 1) {
             ref_idx++;
+            if (ref_idx > num_ref_active_minus1) break; // the bins could go on
         }
-
-        return ref_idx;
     #else
         dontuse(mb) dontuse(list) dontuse(pos4x4) dontuse(sh)
-        return read_te(ctx->br, num_ref_active_minus1);
+        uint32_t ref_idx = read_te(ctx->br, num_ref_active_minus1);
     #endif
+
+    DEC_CHECK(ctx, (uint32_t)ref_idx <= (uint32_t)num_ref_active_minus1, UNDO264_ERR_BITSTREAM,
+        "ref_idx out of range (0-%d) (mbAddr %d)", num_ref_active_minus1, mb->mbAddr);
+    return (int)ref_idx;
 }
 
 int CAFUNC(read_mvd,
@@ -420,6 +421,7 @@ int CAFUNC(read_mvd,
             do {
                 bin = cabac_get_bit_bypass(ctx);
                 if (bin == 1) {
+                    DEC_CHECK(ctx, k < 16, UNDO264_ERR_BITSTREAM, "mvd out of range (mbAddr %d)", mb->mbAddr);
                     symbol += 1 << k;
                     k++;
                 }
@@ -543,6 +545,7 @@ int CAFUNC(read_mb_qp_delta,
         while (str += str + cabac_get_bit(ctx, 60 + incs[_clip3(0, 2, val)]),
                str & 1) {
             val++;
+            if (val > 52) break; // out of range already, and the bins could go on
         }
         return (-1 +
             2*(val & 1)) * ((val + 1) / 2);
@@ -681,6 +684,8 @@ void CAFUNC(read_mb_pred,
 
         if (sh->sps->chroma_format_idc == 1 || sh->sps->chroma_format_idc == 2) {
             int pred_mode = CACALL(read_intra_chroma_pred_mode, mb, ctx);
+            DEC_CHECK(ctx, pred_mode >= 0 && pred_mode <= 3, UNDO264_ERR_BITSTREAM,
+                "intra_chroma_pred_mode out of range (0-3): %d (mbAddr %d)", pred_mode, mbAddr);
             ctx->mb_metadata[mbAddr].intra_chroma_pred_mode = pred_mode;
         }
     } else if (!IS_DIRECT(mb->mb_type)) {
@@ -757,6 +762,8 @@ void CAFUNC(read_sub_mb_pred,
         int sub_mb_type = IS_P_SLICE(sh->slice_type)
             ? CACALL(read_P_sub_mb_type, ctx)
             : CACALL(read_B_sub_mb_type, ctx);
+        DEC_CHECK(ctx, sub_mb_type >= 0 && sub_mb_type <= (IS_P_SLICE(sh->slice_type) ? 3 : 12), UNDO264_ERR_BITSTREAM,
+            "sub_mb_type out of range: %d (mbAddr %d)", sub_mb_type, mb->mbAddr);
         mb->u.pb.sub_mb_info[part] = IS_P_SLICE(sh->slice_type)
             ? p_sub_mb_type_info[sub_mb_type]
             : b_sub_mb_type_info[sub_mb_type];
@@ -875,9 +882,8 @@ void CAFUNC(read_macroblock,
         (IS_P_SLICE(sh->slice_type) && mb_type > 30)  ||
         (IS_B_SLICE(sh->slice_type) && mb_type > 48)) {
 
-        LOG_WARN(ctx, "mb_type %d out of range for a macroblock of a %s slice (mbAddr %d)",
+        DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "mb_type %d out of range for a macroblock of a %s slice (mbAddr %d)",
             (int)mb_type, slice_type_to_string(sh->slice_type), mb->mbAddr);
-        return;
     }
 
     mb->mb_height_c = 16 / sub_height_c_info[sh->sps->chroma_format_idc];
@@ -1004,6 +1010,7 @@ void CAFUNC(read_macroblock,
 
         if (!IS_INTRA16x16(type)) {
             int cbp = CACALL(read_coded_block_pattern, mb, sh, ctx);
+            DEC_CHECK(ctx, cbp >= 0, UNDO264_ERR_BITSTREAM, "coded_block_pattern out of range (mbAddr %d)", mb->mbAddr);
 
             cbp_luma   = cbp % 16;
             cbp_chroma = cbp / 16;
@@ -1028,7 +1035,10 @@ void CAFUNC(read_macroblock,
         }
 
         if (cbp_luma > 0 || cbp_chroma > 0 || IS_INTRA16x16(type)) {
-            mb->mb_qp_delta = CACALL(read_mb_qp_delta, mb, ctx);
+            int mb_qp_delta = CACALL(read_mb_qp_delta, mb, ctx);
+            DEC_CHECK(ctx, mb_qp_delta >= -26 && mb_qp_delta <= 25, UNDO264_ERR_BITSTREAM,
+                "mb_qp_delta out of range (-26-25): %d (mbAddr %d)", mb_qp_delta, mb->mbAddr);
+            mb->mb_qp_delta = mb_qp_delta;
             meta->mb_qp_delta = mb->mb_qp_delta;
             mb->QPY = (uint32_t)mb->mbAddr == sh->first_mb
                 ? (pps->pic_init_qp + sh->slice_qp_delta + mb->mb_qp_delta + 52) % 52
@@ -1103,6 +1113,8 @@ void CAFUNC(decode_slice,
 
             #else
                 uint32_t mb_skip_run = read_ue(br);
+                DEC_CHECK(ctx, mb_skip_run <= (uint32_t)(ctx->num_mbs - currMbAddr), UNDO264_ERR_BITSTREAM,
+                    "mb_skip_run goes past the end of the picture: %u (mbAddr %d)", mb_skip_run, currMbAddr);
                 prevMbSkipped = mb_skip_run > 0;
                 // decode skipped macroblocks
                 for (unsigned mbAddr = currMbAddr; mbAddr < currMbAddr + mb_skip_run; mbAddr++) {

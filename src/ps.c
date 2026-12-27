@@ -13,6 +13,7 @@
 #include "error.h"
 #include "log.h"
 #include "util/expgolomb.h"
+#include "util/formulas.h"
 
 
 
@@ -22,6 +23,7 @@
 
 #define MIN_LOG2_MAX_FRAME_NUM    4
 #define MAX_LOG2_MAX_FRAME_NUM    (12 + MIN_LOG2_MAX_FRAME_NUM)
+#define MAX_PIC_SIZE_MBS          36864 // of the highest level, table A-1
 
 
 
@@ -106,6 +108,8 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 
     if (profile_has_chroma_format_info(sps->profile_idc)) {
         sps->chroma_format_idc = read_ue(br);
+        DEC_CHECK(ctx, sps->chroma_format_idc <= 3, UNDO264_ERR_BITSTREAM,
+            "chroma_format_idc out of range (0-3): %u", sps->chroma_format_idc);
         if (sps->chroma_format_idc == 3) {
             sps->separate_color_plane_flag = read_u(br, 1);
             // not supported by undo264 anyway
@@ -113,6 +117,8 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 
         sps->bit_depth_luma_minus8 = read_ue(br);
         sps->bit_depth_chroma_minus8 = read_ue(br);
+        DEC_CHECK(ctx, sps->chroma_format_idc <= 1 && sps->bit_depth_luma_minus8 == 0 && sps->bit_depth_chroma_minus8 == 0,
+            UNDO264_ERR_UNSUPPORTED, "only 4:2:0 and monochrome with 8 bits per sample are supported");
 
         sps->transform_bypass_flag = read_u(br, 1);
 
@@ -149,6 +155,8 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
     sps->poc_type = read_ue(br);
     if (sps->poc_type == 0) {
         sps->log2_max_poc_lsb_minus4 = read_ue(br);
+        DEC_CHECK(ctx, sps->log2_max_poc_lsb_minus4 <= 12, UNDO264_ERR_BITSTREAM,
+            "log2_max_pic_order_cnt_lsb_minus4 out of range (0-12): %u", sps->log2_max_poc_lsb_minus4);
     } else if (sps->poc_type == 1) {
         DEC_FAIL(ctx, UNDO264_ERR_UNSUPPORTED, "POC type 1 not supported");
 
@@ -169,11 +177,16 @@ static int parse_sps_data(Undo264Context *ctx, SPS *sps, bool subset) {
 
 
     sps->max_num_ref_frames = read_ue(br);
+    DEC_CHECK(ctx, sps->max_num_ref_frames <= MAX_NUM_REF_PICTURES, UNDO264_ERR_BITSTREAM,
+        "max_num_ref_frames out of range (0-%d): %u", MAX_NUM_REF_PICTURES, sps->max_num_ref_frames);
     sps->gaps_in_frame_num_allowed_flag = read_u(br, 1);
 
 
     sps->pic_width_in_mbs_minus1 = read_ue(br);
     sps->pic_height_in_map_units_minus1 = read_ue(br);
+    /* the limit of the level is checked when the pictures are allocated, this one is for the products to fit in an int */
+    DEC_CHECK(ctx, sps->pic_width_in_mbs_minus1 < MAX_PIC_SIZE_MBS && sps->pic_height_in_map_units_minus1 < MAX_PIC_SIZE_MBS,
+        UNDO264_ERR_LIMIT, "picture dimensions too large");
     sps->frame_mbs_only_flag = read_u(br, 1);
 
     DEC_CHECK(ctx, sps->frame_mbs_only_flag, UNDO264_ERR_UNSUPPORTED,
@@ -427,6 +440,8 @@ int decode_pps(Undo264Context *ctx) {
     pps->pic_init_qp_minus26                       = read_se(br);
     pps->pic_init_qs_minus26                       = read_se(br);
     pps->chroma_qp_index_offset                    = read_se(br);
+    DEC_CHECK(ctx, pps->pic_init_qp_minus26 >= -26 && pps->pic_init_qp_minus26 <= 25, UNDO264_ERR_BITSTREAM,
+        "pic_init_qp_minus26 out of range (-26-25): %d", pps->pic_init_qp_minus26);
     pps->deblocking_filter_control_present_flag    = read_u(br, 1);
     pps->constrained_intra_pred_flag               = read_u(br, 1);
     pps->redundant_pic_cnt_present_flag            = read_u(br, 1);
@@ -451,6 +466,8 @@ int decode_pps(Undo264Context *ctx) {
     } else {
         pps->second_chroma_qp_index_offset = pps->chroma_qp_index_offset;
     }
+    DEC_CHECK(ctx, _abs(pps->chroma_qp_index_offset) <= 12 && _abs(pps->second_chroma_qp_index_offset) <= 12, UNDO264_ERR_BITSTREAM,
+        "chroma QP offsets out of range (-12-12): %d, %d", pps->chroma_qp_index_offset, pps->second_chroma_qp_index_offset);
 
 
     /* derive */
@@ -640,7 +657,10 @@ int decode_vui (SPS *sps, Undo264Context *ctx) {
         vui->log2_max_mv_length_horizontal = read_ue(br);
         vui->log2_max_mv_length_vertical = read_ue(br);
         vui->max_num_reorder_frames = read_ue(br);
-        sps->max_dec_frame_buffering = read_ue(br);
+        unsigned max_dec_frame_buffering = read_ue(br);
+        DEC_CHECK(ctx, max_dec_frame_buffering <= MAX_NUM_REF_PICTURES, UNDO264_ERR_BITSTREAM,
+            "max_dec_frame_buffering out of range (0-%d): %u", MAX_NUM_REF_PICTURES, max_dec_frame_buffering);
+        sps->max_dec_frame_buffering = (int)max_dec_frame_buffering;
     }
 
     return 0;

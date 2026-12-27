@@ -15,10 +15,11 @@
 
 
 
+/* the context is const for most of the macroblock decoding, which can still find errors in the stream */
 #define DEC_FAIL(d, code, ...) \
-    FAIL((&(d)->err), (&(d)->err_jmp), (code), __VA_ARGS__)
+    FAIL((&((Undo264Context *)(d))->err), (&((Undo264Context *)(d))->err_jmp), (code), __VA_ARGS__)
 #define DEC_CHECK(d, cond, code, ...) \
-    CHECK((&(d)->err), (&(d)->err_jmp), (cond), (code), __VA_ARGS__)
+    CHECK((&((Undo264Context *)(d))->err), (&((Undo264Context *)(d))->err_jmp), (cond), (code), __VA_ARGS__)
 
 
 #define DEFAULT_NAL_BUFFER_SIZE (1024*1024*10)

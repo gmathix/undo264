@@ -118,6 +118,15 @@ static always_inline DPB *make_dpb(Undo264Context *ctx) {
 }
 
 
+/* picture that a reference index of the current slice stands for. The lists can have holes (lost pictures, or less
+ * references than num_ref_idx_active), which is only an error if a macroblock uses them */
+static always_inline Picture *dpb_get_ref(const Undo264Context *ctx, int list, int ref_idx) {
+    Picture *pic = ctx->dpb->refs[list][1+ref_idx];
+    DEC_CHECK(ctx, pic && pic->luma, UNDO264_ERR_BITSTREAM,
+        "reference picture %d of list %d is missing (lost pictures?)", ref_idx, list);
+    return pic;
+}
+
 void derive_poc(DPB *dpb, Picture *pic);
 void store_picture(DPB *dpb, Picture *pic);
 

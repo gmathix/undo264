@@ -11,6 +11,7 @@
 #include "mb.h"
 #include "ps.h"
 #include "util/expgolomb.h"
+#include "util/formulas.h"
 #include "util/sliceutil.h"
 #include "dpb.h"
 #include "mvc.h"
@@ -104,9 +105,9 @@ static always_inline void pred_weight_table(uint8_t type, SliceHeader *sh, Undo2
 
 
     ctx->wpred.luma_log2_weight_denom = read_ue(br);
-    if (sps->chroma_format_idc != 0) {
-        ctx->wpred.chroma_log2_weight_denom = read_ue(br);
-    }
+    ctx->wpred.chroma_log2_weight_denom = sps->chroma_format_idc != 0 ? read_ue(br) : 0;
+    DEC_CHECK(ctx, ctx->wpred.luma_log2_weight_denom <= 7 && ctx->wpred.chroma_log2_weight_denom <= 7, UNDO264_ERR_BITSTREAM,
+        "log2_weight_denom out of range (0-7): luma %u, chroma %u", ctx->wpred.luma_log2_weight_denom, ctx->wpred.chroma_log2_weight_denom);
 
     int luma_weight_l0_flag;
     int chroma_weight_l0_flag;
@@ -231,6 +232,8 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
         mvc_begin_picture(ctx, ctx->curr_pic, nal_unit);
     }
     DEC_CHECK(ctx, ctx->curr_pic != NULL, UNDO264_ERR_BITSTREAM, "first_mb_in_slice is %u, but no picture was started", first_mb);
+    DEC_CHECK(ctx, ctx->curr_pic->view_idx == ctx->mvc->cur_view_idx && ctx->curr_pic->dpb_pic_id == 0, UNDO264_ERR_BITSTREAM,
+        "first_mb_in_slice is %u, but the picture is complete or belongs to another view", first_mb);
     ctx->mvc->prefix_valid = false; // consumed by the first slice of the picture, only applies to one slice
     SliceHeader *sh = ctx->curr_pic->sh;
 
@@ -382,9 +385,12 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
 
     if (pps->cabac_flag && !i_slice && !si_slice) {
         sh->cabac_init_idc = read_ue(br);
+        DEC_CHECK(ctx, sh->cabac_init_idc <= 2, UNDO264_ERR_BITSTREAM, "cabac_init_idc out of range (0-2): %u", sh->cabac_init_idc);
     }
 
     sh->slice_qp_delta = read_se(br);
+    DEC_CHECK(ctx, sh->slice_qp_delta >= -pps->pic_init_qp && sh->slice_qp_delta <= 51 - pps->pic_init_qp, UNDO264_ERR_BITSTREAM,
+        "slice_qp_delta out of range (QP 0-51): %d + %d", pps->pic_init_qp, sh->slice_qp_delta);
 
     if (sp_slice || si_slice) {
         if (sp_slice) {
@@ -399,6 +405,10 @@ static always_inline void read_curr_slice_header(NalUnit *nal_unit, Undo264Conte
             sh->slice_alpha_c0_offset_div2 = read_se(br);
             sh->slice_beta_offset_div2     = read_se(br);
         }
+        DEC_CHECK(ctx, sh->disable_deblocking_filter_idc <= 2 && _abs(sh->slice_alpha_c0_offset_div2) <= 6 &&
+                       _abs(sh->slice_beta_offset_div2) <= 6, UNDO264_ERR_BITSTREAM,
+            "deblocking parameters out of range: idc %u, offsets %d, %d", sh->disable_deblocking_filter_idc,
+            sh->slice_alpha_c0_offset_div2, sh->slice_beta_offset_div2);
     }
 
     LOG_DEBUG(ctx, "  SPS %u, PPS %u, nal_ref_idc %d, QP %d, poc_lsb %d, idr_pic_id %u", sps->sps_id, pps->pps_id,

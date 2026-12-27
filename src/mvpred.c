@@ -298,7 +298,7 @@ static always_inline void derive_sub_4x4_mv(Macroblock *mb, int partIdx, int lis
  * geometry.
  */
 static always_inline MotionVector get_colocated_mv(Macroblock *mb, int partIdx, int subPartIdx, int *list, Picture **ref, const Undo264Context *ctx) {
-    Picture *refPic  = ctx->dpb->refs[L1][1+0];
+    Picture *refPic  = dpb_get_ref(ctx, L1, 0);
 
     int luma4x4Idx = ctx->curr_pic->sh->sps->direct_8x8_inference_flag
         ? 5 * partIdx
@@ -441,11 +441,13 @@ static always_inline void derive_temporal_direct_mv(Macroblock *mb, int partIdx,
         Picture *ref;
         MotionVector mvCol = get_colocated_mv(mb, partIdx, subPart, &list, &ref, ctx);
 
-        int8_t refIdxL0 = mvCol.ref_idx < 0 ? 0 : ref->lowest_list_index[list];
+        /* the picture that the colocated block refers to may not be in the list of this slice if pictures were lost, and a
+         * colocated picture that fills a gap in frame_num refers to nothing */
+        int8_t refIdxL0 = mvCol.ref_idx < 0 || !ref ? 0 : ref->lowest_list_index[list];
         int8_t refIdxL1 = 0;
 
-        Picture *pic0 = ctx->dpb->refs[L0][1+refIdxL0];
-        Picture *pic1 = ctx->dpb->refs[L1][1+refIdxL1];
+        Picture *pic0 = dpb_get_ref(ctx, L0, refIdxL0);
+        Picture *pic1 = dpb_get_ref(ctx, L1, refIdxL1);
 
         if (pic_is_long_term_in(pic0, currPic->view_idx) || (pic1->poc - pic0->poc == 0)) {
             mvL0 = (MotionVector) {refIdxL0, mvCol.x, mvCol.y};
