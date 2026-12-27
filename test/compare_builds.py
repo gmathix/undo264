@@ -41,12 +41,12 @@ def main():
     ap.add_argument('reference')
     ap.add_argument('new')
     ap.add_argument('paths', nargs='*', default=[os.path.join(ROOT, 'test/conformance', d) for d in ('AVCv1', 'FRExt', 'MVC')])
-    ap.add_argument('--args', default='', help='arguments of the new build only')
+    ap.add_argument('--args', default='', help='more arguments for both builds')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count())
     a = ap.parse_args()
 
     def compare(stream):
-        old, new = decode(a.reference, stream, []), decode(a.new, stream, a.args.split())
+        old, new = (decode(b, stream, a.args.split()) for b in (a.reference, a.new))
         return stream, old['exit code'], [k for k in sorted(old.keys() | new.keys()) if old.get(k) != new.get(k)]
 
     todo, different, decoded = sorted(set(streams(a.paths))), 0, 0
@@ -55,7 +55,7 @@ def main():
             decoded += code == 0
             if diff:
                 different += 1
-                print(f'DIFFERENT {stream}: {", ".join(diff)}')
+                if different <= 20: print(f'DIFFERENT {stream}: {", ".join(diff)}')
     print(f'{len(todo)} streams ({decoded} decoded without an error by the reference), {different} different')
     sys.exit(1 if different or not todo else 0)
 
