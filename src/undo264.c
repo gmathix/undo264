@@ -254,7 +254,6 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 
         case NAL_CODED_SLICE_OF_NON_IDR_PICTURE:
         case NAL_CODED_SLICE_OF_IDR_PICTURE:
-        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE:
         case NAL_CODED_SLICE_EXTENSION: {
 
 
@@ -299,6 +298,11 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
         case NAL_SUBSET_SPS:
             /* parsed and kept for the non-base views. It does not change the active SPS, and does not (re)initialize the DPB or the picture pool */
             decode_subset_sps(ctx);
+            return 0;
+
+        /* alpha planes: they are not part of the primary coded picture, and decoders are free to ignore them (7.4.1.2.3) */
+        case NAL_CODED_SLICE_OF_AUX_CODED_PICTURE:
+            LOG_DEBUG(ctx, "auxiliary picture ignored");
             return 0;
 
         case NAL_UNSPECIFIED:
