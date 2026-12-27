@@ -9,7 +9,7 @@
 
 
 
-#include "decoder.h"
+#include "undo264_internal.h"
 #include "util/bitreader.h"
 
 
@@ -192,9 +192,14 @@ typedef struct ParamSets {
     SubsetSPS *subset_sps_list[MAX_SPS_COUNT];   // separate id space from sps_list
     PPS       *pps_list[MAX_PPS_COUNT];            // shared by both, see SubsetSPS
 
-    /* currently active sps and pps */
+    /* active SPS of the base view, NULL before the first picture. It is a copy: a new SPS with the same id can be
+     * received at any time, but is only used from the next picture that refers to it, see activate_sps() */
     SPS *sps;
-    PPS *pps;
+    SPS  active_sps;
+
+    /* the parameter set being parsed, that is not in the lists above yet. Parsing errors do not return to the
+     * parsing functions: it is freed by the next one, or with the rest */
+    void *parsing;
 
     /* incremented each time a parameter set is parsed. Parameter sets are replaced by freeing the old struct
      * and allocating a new one, so a pointer can not tell if what it points to changed */
@@ -228,6 +233,8 @@ void ps_resolve_scaling(const SPS *sps, const PPS *pps, ScalingLists *out);
 /* makes ctx->levelScale* match the SPS and PPS of the slice being decoded; has to be called by each slice
  * header, as slices of a picture, and of different views, can use different parameter sets */
 void ps_activate_scaling(Undo264Context *ctx, const SPS *sps, const PPS *pps);
+
+void ps_set_active_sps(ParamSets *ps, const SPS *sps);
 
 void ps_uninit   (ParamSets *ps);
 

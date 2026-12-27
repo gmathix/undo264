@@ -55,19 +55,22 @@ static always_inline uint32_t read_u(BitReader *br, int n) {
 
 /* parsing process described in §9.1 */
 static always_inline uint32_t read_ue(BitReader *br) {
-    int leadingZeroBits = -1;
-    for (uint32_t b = 0; !b; leadingZeroBits++)
-        b = bitreader_read_bits(br, 1);
+    int leadingZeroBits = 0;
+    while (!bitreader_read_bits(br, 1)) {
+        /* codeNum goes up to 2^32 - 2, so there can not be more than 31 */
+        if (UNLIKELY(++leadingZeroBits > 31)) {
+            if (br->jmp_armed) FAIL(br->err, br->err_jmp, UNDO264_ERR_BITSTREAM, "invalid Exp-Golomb code");
+            return UINT32_MAX;
+        }
+    }
 
-    uint32_t codeNum = (1<<leadingZeroBits) - 1 + bitreader_read_bits(br, leadingZeroBits);
-
-    return codeNum;
+    return (UINT32_C(1) << leadingZeroBits) - 1 + bitreader_read_bits(br, leadingZeroBits);
 }
 
 static always_inline int32_t read_se(BitReader *br) {
-    int32_t ue = (int32_t) read_ue(br);
+    uint32_t ue = read_ue(br);
 
-    return (-1 + 2*(ue & 1)) * (ue+1) / 2;
+    return ue & 1 ? (int32_t)(ue / 2 + 1) : -(int32_t)(ue / 2);
 }
 
 static always_inline uint32_t read_te(BitReader *br, int max) {

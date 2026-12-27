@@ -8,7 +8,7 @@
 
 #include "global.h"
 #include "mb.h"
-#include "decoder.h"
+#include "undo264_internal.h"
 
 
 typedef void (*qpel_func_array[16])(const uint8_t*, uint8_t*, int16_t*, int);

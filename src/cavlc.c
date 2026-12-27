@@ -218,12 +218,23 @@ const uint8_t nc_to_index[19] = {
 
 
 
-CavlcContext *make_cavlc(Undo264Context *ctx) {
-    CavlcContext *cavlc = calloc_check(1, sizeof(CavlcContext), ctx);
+CavlcContext *make_cavlc_ctx(void) {
+    CavlcContext *cavlc = calloc(1, sizeof(CavlcContext));
+    if (!cavlc) return NULL;
+
     return cavlc;
 }
 
 void free_cavlc_ctx(CavlcContext *cavlc) {
+    if (cavlc->vlc_initialized) {
+        free_multi_vlc(&cavlc->coeff_token_cr420_vlc);
+        free_multi_vlc(&cavlc->coeff_token_cr422_vlc);
+        free_multi_vlc(&cavlc->coeff_token_vlc);
+        free_multi_vlc(&cavlc->total_zeros_cr420_vlc);
+        free_multi_vlc(&cavlc->total_zeros_cr422_vlc);
+        free_multi_vlc(&cavlc->total_zeros_vlc);
+        free_multi_vlc(&cavlc->run_before_vlc);
+    }
     free(cavlc);
 }
 
@@ -277,6 +288,8 @@ void cavlc_init(Undo264Context *ctx, CavlcContext *cavlc) {
     cavlc->nc_to_table[0] = &cavlc->coeff_token_cr422_vlc;
     cavlc->nc_to_table[1] = &cavlc->coeff_token_cr420_vlc;
     for (int i = 2; i < 19; i++) cavlc->nc_to_table[i] = &cavlc->coeff_token_vlc;
+
+    cavlc->vlc_initialized = 1;
 }
 
 /* 7.3.5.3.2 */

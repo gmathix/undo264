@@ -76,7 +76,8 @@ declare -A exact mism san fail skip bad_list san_list
 # build_san <target> <ASAN> <UBSAN> <MSAN> [extra cmake args]
 build_san() {
     local t="$1"; shift
-    cmake -S "$ROOT" -B "$ROOT/build/$t" -DCMAKE_BUILD_TYPE=Debug -DUSE_NATIVE_ARCH=OFF -DBUILD_TOOLS=OFF \
+    cmake -S "$ROOT" -B "$ROOT/build/$t" -DCMAKE_BUILD_TYPE=Debug -DUSE_NATIVE_ARCH=OFF \
+          -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF \
           -DENABLE_ASAN="$1" -DENABLE_UBSAN="$2" -DENABLE_MSAN="$3" "${@:4}" &&
     cmake --build "$ROOT/build/$t" -j "$(nproc)"
 }

@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+
+# the static library links to them
+include(CMakeFindDependencyMacro)
+if(NOT EMSCRIPTEN)
+    find_dependency(Threads)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/undo264Targets.cmake")
+check_required_components(undo264)

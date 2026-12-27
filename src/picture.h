@@ -8,7 +8,7 @@
 
 #include "global.h"
 
-#include "decoder.h"
+#include "undo264_internal.h"
 #include "ps.h"
 
 /* how a picture of the DPB is marked (8.2.5), the dpb_status field of Picture below */
@@ -31,7 +31,10 @@ typedef struct Picture {
 	int8_t (*ref_idx)   [2][16];
 	struct Picture *(*ref_pics)[2][16];
 
+	/* info dump. The payload is allocated the first time the picture is dumped and then reused, so having one does not
+	 * mean that it is filled: dump_info tells */
 	struct PictureJSONPayload *json_payload;
+	bool dump_info;
 
 
     int nal_ref_idc;
@@ -43,7 +46,7 @@ typedef struct Picture {
     int  frame_num;
     int  pic_num;
 	size_t dec_idx;
-	size_t output_idx;
+	size_t output_idx; // rank of its frame in output order, the same for all the views. Set by the output queue
     int  poc;
     int  dpb_pic_id; // unique among all the pictures of all views that can be in a reference list at once, 0 is EMPTY_PICTURE
 
@@ -55,11 +58,24 @@ typedef struct Picture {
     bool in_list[2];
     int  lowest_list_index[2];
 
+    /* access unit of the picture: the pictures of all the views of one access unit share au_idx, and once the
+     * access unit is decoded, au_num_views is the number of its view components that were decoded.
+     * The output queue uses them to group the pictures of the views into frames */
+    size_t au_idx;
+    int    au_num_views;
+
 
     /* after dpb storing */
     int dpb_status;
     int long_term_frame_idx;
     bool is_output;
+
+    /* output queue. A queued picture is not given back to the pool when the DPB is done with it, as the caller may
+     * not have fetched it yet: dpb_released remembers that the DPB let go of it, and the output queue gives it back
+     * to the pool when the caller is done with it */
+    bool queued;
+    bool dpb_released;
+    bool retired;      // not in the pool anymore (the picture size changed): freed instead of being given back to it
 
     int top_field_order_cnt;
     int bottom_field_order_cnt;
@@ -76,14 +92,24 @@ typedef struct Picture {
 	int widthY, heightY;
 	int widthC, heightC;
 
-    /* cropped */
+    /* cropped, from the SPS of the current picture: a new SPS can change it without changing the picture size */
 	int widthCropY, heightCropY;
 	int widthCropC, heightCropC;
+	int cropLeftY, cropTopY;  // luma samples
+
+	int chroma_format_idc;    // from the SPS the picture was allocated with
 
 } Picture ;
 
 
 extern Picture EMPTY_PICTURE;
+
+
+
+
+
+
+
 
 
 /* G.8.4: an inter-view reference in a reference list of the current view is "considered as not being marked as
@@ -113,13 +139,20 @@ typedef struct PicturePool {
 
 Picture *picture_alloc(SPS *sps, Undo264Context *ctx);
 void     picture_free(Picture *p);
-void     picture_reset(Picture *p, Undo264Context *ctx);
-void     dump_picture(Picture *p, Undo264Context *ctx);
+void     picture_reset(Picture *p);
+void     picture_set_crop(Picture *p, const SPS *sps);
 
+/* whether the picture that starts is dumped, allocates its JSON payload if it needs one */
+void     picture_set_dump_info(Picture *p, bool enable, Undo264Context *ctx);
+
+/* (re)creates the pool for the active SPS, once the DPBs are flushed */
 void pic_pool_init(PicturePool *pool, Undo264Context *ctx);
 void pic_pool_grow(PicturePool *pool, int count, SPS *sps, Undo264Context *ctx);
 void pic_pool_free(PicturePool *pool);
-Picture *pic_pool_get(PicturePool *pool);
-void pic_pool_getback(Picture *pic, PicturePool *pool, Undo264Context *ctx);
+Picture *pic_pool_get(PicturePool *pool, Undo264Context *ctx);
+void pic_pool_getback(Picture *pic, PicturePool *pool);
+
+/* once all the DPBs are empty: takes back the pictures that were started but never finished, which are in no DPB */
+void pic_pool_reclaim(PicturePool *pool);
 
 #endif //H264_Picture_H

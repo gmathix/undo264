@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../decoder.h"
+#include "../undo264_internal.h"
 #include "../annexb.h"
 #include "../ps.h"
 #include "../dequant.h"
@@ -149,7 +149,7 @@ static size_t build_pps(BW *w, int pps_id, int sps_id, int t8x8, int pic_matrix,
 typedef int (*DecFn)(Undo264Context *);
 static int run(Undo264Context *ctx, DecFn fn, const BW *w, size_t size) {
     bitreader_init(ctx->br, w->buf, size);
-    ctx->err.code = UNDO_OK;
+    ctx->err.code = UNDO264_OK;
     if (setjmp(ctx->err_jmp) == 0) { fn(ctx); return 0; }
     return ctx->err.code;
 }
@@ -169,9 +169,25 @@ static void test_subset_sps(Undo264Context *ctx) {
     SpsDesc base = { .profile = 100, .sps_id = 0, .vui = 0 };
     memset(&w, 0, sizeof w); put_sps_data(&w, &base); n = finish(&w);
     CHECK_(run(ctx, decode_sps, &w, n) == 0, "base SPS failed: %s", ctx->err.msg);
+    SPS *first = ps->sps_list[0];
+    CHECK_(first && first->log2_max_frame_num == 8 && ps->sps == NULL, "a SPS is stored, but only a picture activates it");
+    ps_set_active_sps(ps, first);
+
+    /* sent again: the stored one is replaced, the active one is a copy that stays valid */
+    base.vui = 1; base.max_dec_frame_buffering = 5;
+    memset(&w, 0, sizeof w); put_sps_data(&w, &base); n = finish(&w);
+    CHECK_(run(ctx, decode_sps, &w, n) == 0 && ps->sps_list[0]->max_dec_frame_buffering == 5 &&
+           ps->sps->max_dec_frame_buffering == 0, "SPS sent again");
+    SPS *stored = ps->sps_list[0];
+
+    /* truncated: the stored one is kept, and what was parsed is not leaked */
+    CHECK_(run(ctx, decode_sps, &w, 5) == UNDO264_ERR_BITSTREAM && ps->sps_list[0] == stored, "truncated SPS");
+
+    /* out of range: the DPB and the output queue would not have enough room */
+    base.max_dec_frame_buffering = 17;
+    memset(&w, 0, sizeof w); put_sps_data(&w, &base); n = finish(&w);
+    CHECK_(run(ctx, decode_sps, &w, n) == UNDO264_ERR_BITSTREAM && ps->sps_list[0] == stored, "max_dec_frame_buffering = 17");
     SPS *active = ps->sps;
-    int maxFrameNum = ctx->maxFrameNum;
-    CHECK_(active && ps->sps_list[0] == active && maxFrameNum == 1 << 8, "base SPS state");
 
     /* subset SPS: Stereo High, id 3, 3 views, with a VUI that has HRD parameters in front of the extension */
     SpsDesc ss = { .profile = PROFILE_STEREO_HIGH, .sps_id = 3, .vui = 1, .max_dec_frame_buffering = 6 };
@@ -181,7 +197,6 @@ static void test_subset_sps(Undo264Context *ctx) {
     SubsetSPS *s = ps->subset_sps_list[3];
     CHECK_(s != NULL, "subset SPS not stored");
     CHECK_(ps->sps == active && ps->sps_list[3] == NULL, "subset SPS leaked into the SPS list / active SPS");
-    CHECK_(ctx->maxFrameNum == maxFrameNum, "subset SPS changed ctx->maxFrameNum");
     CHECK_(ps->generation != gen, "generation not incremented");
     if (s) {
         CHECK_(s->sps.profile_idc == 128 && s->sps.sps_id == 3 && s->sps.pic_width_in_mbs == 6, "sps data");
@@ -216,17 +231,17 @@ static void test_subset_sps(Undo264Context *ctx) {
 
     /* malformed */
     n = build_subset_sps(&w, &ss, 0, 1);
-    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO_ERR_BITSTREAM, "bit_equal_to_one = 0 must fail");
+    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO264_ERR_BITSTREAM, "bit_equal_to_one = 0 must fail");
     n = build_subset_sps(&w, &ss, 1, 40);
-    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO_ERR_UNSUPPORTED, "too many views must be unsupported");
+    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO264_ERR_UNSUPPORTED, "too many views must be unsupported");
     n = build_subset_sps(&w, &ss, 1, 1500);
-    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO_ERR_BITSTREAM, "num_views_minus1 > 1023 must fail");
+    CHECK_(run(ctx, decode_subset_sps, &w, n) == UNDO264_ERR_BITSTREAM, "num_views_minus1 > 1023 must fail");
 
     /* a base SPS in a profile that only subset SPS may have is still rejected */
     SpsDesc bad = { .profile = PROFILE_STEREO_HIGH, .sps_id = 1 };
     memset(&w, 0, sizeof w); put_sps_data(&w, &bad); n = finish(&w);
-    CHECK_(run(ctx, decode_sps, &w, n) == UNDO_ERR_UNSUPPORTED, "profile 128 in a NAL 7 SPS must be unsupported");
-    ps->sps = active;   // that failed parse installed itself, like any failing SPS did before
+    CHECK_(run(ctx, decode_sps, &w, n) == UNDO264_ERR_UNSUPPORTED, "profile 128 in a NAL 7 SPS must be unsupported");
+    CHECK_(ps->sps_list[1] == NULL, "a rejected SPS must not be stored");
 }
 
 static void test_pps_and_scaling(Undo264Context *ctx) {
@@ -297,9 +312,9 @@ static void test_pps_and_scaling(Undo264Context *ctx) {
     n = build_pps(&w, 6, 9, 0, 0, none);
     CHECK_(run(ctx, decode_pps, &w, n) == 0 && ps->sps_list[9] == NULL, "PPS referring to a subset SPS only");
     n = build_pps(&w, 7, 11, 0, 0, none);
-    CHECK_(run(ctx, decode_pps, &w, n) == UNDO_ERR_BITSTREAM, "PPS referring to nothing");
+    CHECK_(run(ctx, decode_pps, &w, n) == UNDO264_ERR_BITSTREAM, "PPS referring to nothing");
     n = build_pps(&w, MAX_PPS_COUNT, 2, 0, 0, none);
-    CHECK_(run(ctx, decode_pps, &w, n) == UNDO_ERR_BITSTREAM, "pps_id == MAX_PPS_COUNT must fail (was an out of bounds write)");
+    CHECK_(run(ctx, decode_pps, &w, n) == UNDO264_ERR_BITSTREAM, "pps_id == MAX_PPS_COUNT must fail (was an out of bounds write)");
 
     /* ps_activate_scaling: tables follow the (SPS, PPS) pair, and are redone when a parameter set is re-sent */
     ps_activate_scaling(ctx, b, pps);
@@ -326,43 +341,47 @@ static void test_stream(Undo264Context *ctx, const char *arg) {
     fclose(f);
 
     int nsps = 0;
-    bitreader_init(ctx->nal_br, data, size);
-    while (bitreader_bits_remaining(ctx->nal_br) > 8) {
+    const uint8_t *end = data + size;
+    for (const uint8_t *pos = undo264_find_start_code(data, end); pos < end; pos = undo264_find_start_code(pos, end)) {
+        bitreader_init(ctx->nal_br, pos, end - pos);
         memset(ctx->next_nal_unit, 0, sizeof(NalUnit));
-        find_next_nal_unit(ctx->nal_br, ctx);
+        process_curr_nal_payload(ctx->nal_br, ctx);
         NalUnit *nal = ctx->next_nal_unit;
-        if (!nal->data) break;
         if (nal->type == NAL_SPS) {
             bitreader_init(ctx->br, nal_payload(nal), nal_payload_size(nal));
-            ctx->err.code = UNDO_OK;
+            ctx->err.code = UNDO264_OK;
             if (setjmp(ctx->err_jmp) == 0) {
                 decode_sps(ctx);
                 nsps++;
                 CHECK_(!more_rbsp_data(ctx->br), "%s: SPS %d not consumed up to the trailing bits", path, nsps);
+                bitreader_init(ctx->br, nal_payload(nal), nal_payload_size(nal));
+                bitreader_skip_bits(ctx->br, 24); // profile, constraint flags, level
+                int max_dfb = ctx->ps->sps_list[read_ue(ctx->br)]->max_dec_frame_buffering;
                 if (expected >= 0)
-                    CHECK_(ctx->ps->sps->max_dec_frame_buffering == expected, "%s: max_dec_frame_buffering %d, expected %d",
-                           path, ctx->ps->sps->max_dec_frame_buffering, expected);
+                    CHECK_(max_dfb == expected, "%s: max_dec_frame_buffering %d, expected %d", path, max_dfb, expected);
             } else {
                 CHECK_(0, "%s: SPS failed: %s", path, ctx->err.msg);
             }
         }
-        free((uint8_t*)nal->data); nal->data = NULL;
     }
     CHECK_(nsps > 0, "%s: no SPS found", path);
     free(data);
 }
 
 int main(int argc, char **argv) {
-    Undo264Context *ctx = undo264_context_make();
-    if (!ctx) return 255;
-    decoder_init(ctx);
-    ctx->jmp_armed = 1;
+    Undo264Decoder *dec = undo264_alloc(NULL);
+    if (!dec) return 255;
+    Undo264Context *ctx = (Undo264Context *)dec;
+    /* as undo264_decode_nal() does: reading past the end of a parameter set is an error, instead of zeros forever */
+    ctx->br->err       = &ctx->err;
+    ctx->br->err_jmp   = &ctx->err_jmp;
+    ctx->br->jmp_armed = true;
 
     test_subset_sps(ctx);
     test_pps_and_scaling(ctx);
     for (int i = 1; i < argc; i++) test_stream(ctx, argv[i]);
 
-    decoder_free(ctx);
+    undo264_free(&dec);
     if (!failures) printf("ps_test: all checks passed\n");
     return failures;
 }

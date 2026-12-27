@@ -7,47 +7,28 @@
 
 
 #include "global.h"
+#include "../include/undo264.h"
 
 #include "error.h"
-
-#ifdef WIN32
-#include <Windows.h>
-#endif
+#include "util/strbuf.h"
 
 
 
 
+/* the context is const for most of the macroblock decoding, which can still find errors in the stream */
 #define DEC_FAIL(d, code, ...) \
-    FAIL((&(d)->err), (&(d)->err_jmp), (code), __VA_ARGS__)
+    FAIL((&((Undo264Context *)(d))->err), (&((Undo264Context *)(d))->err_jmp), (code), __VA_ARGS__)
 #define DEC_CHECK(d, cond, code, ...) \
-    CHECK((&(d)->err), (&(d)->err_jmp), (cond), (code), __VA_ARGS__)
+    CHECK((&((Undo264Context *)(d))->err), (&((Undo264Context *)(d))->err_jmp), (cond), (code), __VA_ARGS__)
 
 
-typedef struct CLIOptions {
-    bool dump_monochrome;
-    bool dump_frames; // set to false when benchmarking
-    bool dump_info;
-    bool deblock;
-    bool all_views;   // MVC: decode and output all the views. Otherwise only the base view is decoded
-
-    // those are only effective if undo264 is compiled with USE_NATIVE_ARCH set to ON, on an x86_64 architecture
-    bool use_simd;
-    bool use_sse;
-    bool use_avx2;
-} CLIOptions ;
-
-
+#define DEFAULT_NAL_BUFFER_SIZE (1024*1024*10)
 
 typedef struct Undo264Context {
     bool initialized;
 
-    /* input/output */
-    char *in_path;
-    char *out_path;
-    char *info_out_path;
-    FILE *out_file;
-    FILE *view_out_files[MAX_MVC_VIEWS]; // [0] unused: the base view goes to out_file
-    FILE *info_out_file;
+    Undo264Settings settings;
+
 
     /* error handling */
     jmp_buf  err_jmp;
@@ -55,38 +36,30 @@ typedef struct Undo264Context {
     int      failed;
     DecError err;
 
-    // input file
-#ifdef WIN32
-    LPVOID lpBasePtr;
-    HANDLE hFile;
-    HANDLE hMap;
-#endif
-
-    const uint8_t *data;
-    bool data_is_mapped;
-    size_t data_size;
-    size_t global_bit_offset;
-
-
     int maxFrameNum;
     int maxLongTermFrameIdx;
 
-    struct CabacContext *cabac;
-    struct CavlcContext *cavlc;
-    struct DSPContext   *dsp;
-    struct BitReader    *br;
-    struct ParamSets    *ps;
-    struct Picture      *curr_pic;
-    struct Slice        *current_slice;
-    struct DPB          *dpb;
-    struct Profiler     *prf;
-    struct PicturePool  *pool;
-    struct Macroblock   *scratchMb;
-    struct Macroblock   *currMb;
-    struct CLIOptions   *cli_options;
-    struct NalUnit      *next_nal_unit;
-    struct MvcState     *mvc;
-    struct BitReader    *nal_br;
+    struct BitReader        *br;
+    struct BitReader        *nal_br;
+    struct CabacContext     *cabac;
+    struct CavlcContext     *cavlc;
+    struct DPB              *dpb;
+    struct DSPContext       *dsp;
+    struct FrameOutputQueue *output_queue;
+    struct Macroblock       *scratchMb;
+    struct Macroblock       *currMb;
+    struct MvcState         *mvc;
+    struct NalUnit          *next_nal_unit;
+    struct ParamSets        *ps;
+    struct Picture          *curr_pic;
+    struct PicturePool      *pool;
+    struct Slice            *current_slice;
+
+    uint8_t *nal_payload; // contains NAL data after RBSP stripping
+    size_t   nal_payload_size;
+
+    bool   flushed;     // undo264_flush() was called, and no NAL unit was decoded since
+    StrBuf dump_header; // undo264_get_dump_header()
 
 
 
@@ -184,14 +157,12 @@ typedef struct Undo264Context {
 } Undo264Context ;
 
 
-Undo264Context *undo264_context_make(void);
-
-void decoder_init(Undo264Context *ctx);
-int  decoder_run(Undo264Context *ctx);
-const char *decoder_error_msg(const Undo264Context *ctx);
 void decoder_free_metadata(Undo264Context *ctx);
 void decoder_alloc_metadata(Undo264Context *ctx);
-void decoder_free(Undo264Context *ctx);
+
+/* called at the start of each picture with the SPS its first slice refers to, once the view of the slice is current */
+struct SPS;
+void activate_sps(Undo264Context *ctx, const struct SPS *sps, bool base_view, bool idr);
 
 void *calloc_check(size_t nb, size_t size, Undo264Context *ctx);
 

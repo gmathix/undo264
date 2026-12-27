@@ -4,7 +4,7 @@
 
 #include "error.h"
 
-void fail(DecError *err, jmp_buf *err_jmp, undo_status code, const char *file, int line,
+void fail(DecError *err, jmp_buf *err_jmp, Undo264Status code, const char *file, int line,
                        const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

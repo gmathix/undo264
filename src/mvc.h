@@ -24,11 +24,23 @@ typedef struct MvcState {
     int  max_lt_idx[MAX_MVC_VIEWS];   // ctx->maxLongTermFrameIdx of the views that are not the current one
     int  cur_view_idx;
 
+    /* pictures of each view that started decoding, the dec_idx of the next one. Not in the DPBs, which are recreated
+     * when the resolution changes: dec_idx names a picture in the info dump, it has to be unique in the whole stream */
+    size_t pictures_decoded[MAX_MVC_VIEWS];
+
     /* view components of the current access unit that can be used for inter-view prediction (inter_view_flag),
      * in decoding order. An access unit starts with the base view component. */
     struct { Picture *pic; int view_idx; } au[MAX_MVC_VIEWS];
     int  au_count;
     bool au_started;
+
+    /* all the view components of the current access unit that were decoded, whatever their inter_view_flag, in
+     * decoding order, and the number of the access unit (incremented by each base view picture, so non-MVC streams
+     * have one per picture). Gives the au_idx / au_num_views of the pictures, see picture.h */
+    Picture *au_pics[MAX_MVC_VIEWS];
+    int      au_num_pics;
+    size_t   au_idx;
+    bool     au_dump_info; // the dump switch when the access unit started, all its views follow it
 
     /* nal_unit_header_mvc_extension() of the last prefix NAL unit, which applies to the next base view slice */
     NalMvcExt prefix;
@@ -48,7 +60,11 @@ void mvc_set_base_dpb(Undo264Context *ctx, DPB *dpb);
 /* the sequence changes: nothing of the non-base views can be kept */
 void mvc_reset_views(Undo264Context *ctx);
 
+/* outputs every picture of every view, the stream ends */
 void mvc_flush_all(Undo264Context *ctx);
+
+/* drops the pictures of all the views and everything about the access units, keeps the DPBs (undo264_reset) */
+void mvc_reset_decoding(Undo264Context *ctx);
 
 /* NAL unit type 14 */
 void mvc_on_prefix_nal(Undo264Context *ctx, const NalUnit *nal);

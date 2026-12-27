@@ -45,6 +45,9 @@ void set_vlc_table(MultiVLC *mv, int idx, const uint16_t *lengths, const uint16_
                    int size, int max_bits, struct Undo264Context *ctx);
 void build_vlc(VLCTable *vlc, struct Undo264Context *ctx);
 
+void free_vlc(VLCTable *vlc);
+void free_multi_vlc(MultiVLC *mv);
+
 uint16_t get_vlc_length(MultiVLC *mv, int table_idx, BitReader *br);
 
 

@@ -20,16 +20,13 @@
 #include "dpb.h"
 
 #include "error.h"
+#include "log.h"
 #include "slice.h"
 
-#include "tests/profiler.h"
 #include "util/dump_info.h"
 #include "util/expgolomb.h"
 #include "util/formulas.h"
 #include "util/sliceutil.h"
-
-
-int picture_to_find = -1;
 
 
 
@@ -130,9 +127,6 @@ static int ltPicNum(const DPB *dpb, Picture **lX, int idx, int maxLtIdx) {
 }
 
 void derive_poc(DPB *dpb, Picture *pic) {
-    if (dpb->maxPocLsb == -1) {
-        dpb->maxPocLsb = 1 << (pic->sh->sps->log2_max_poc_lsb_minus4 + 4);
-    }
     if (pic->sh->sps->poc_type == 0) {
         /* most used, provides the most flexibility for complex GOP
          * and handles reordering and gaps in frame numbers gracefully
@@ -142,12 +136,13 @@ void derive_poc(DPB *dpb, Picture *pic) {
             dpb->prevPocLsb = 0;
             dpb->prevPocMsb = 0;
         }
+        int maxPocLsb = 1 << pic->sh->sps->log2_max_poc_lsb;
         int curr_poc_lsb = pic->sh->poc_lsb;
         int pocMsb;
-        if (curr_poc_lsb < dpb->prevPocLsb && dpb->prevPocLsb - curr_poc_lsb >= dpb->maxPocLsb / 2) {
-            pocMsb = dpb->prevPocMsb + dpb->maxPocLsb;
-        } else if (curr_poc_lsb > dpb->prevPocLsb && curr_poc_lsb - dpb->prevPocLsb > dpb->maxPocLsb / 2) {
-            pocMsb = dpb->prevPocMsb - dpb->maxPocLsb;
+        if (curr_poc_lsb < dpb->prevPocLsb && dpb->prevPocLsb - curr_poc_lsb >= maxPocLsb / 2) {
+            pocMsb = dpb->prevPocMsb + maxPocLsb;
+        } else if (curr_poc_lsb > dpb->prevPocLsb && curr_poc_lsb - dpb->prevPocLsb > maxPocLsb / 2) {
+            pocMsb = dpb->prevPocMsb - maxPocLsb;
         } else {
             pocMsb = dpb->prevPocMsb;
         }
@@ -163,7 +158,7 @@ void derive_poc(DPB *dpb, Picture *pic) {
          * in fact, many hardware decoders have had bugs specifically in their type 1 implementation,
          * just because there is so little content out there to test with
          *
-         * this path shouldn't be reached anyway, as undo264 return UNDO_UNSUPPORTED error in SPS parsing on POC type 1
+         * this path shouldn't be reached anyway, as undo264 return UNDO264_UNSUPPORTED error in SPS parsing on POC type 1
          */
     } else if (pic->sh->sps->poc_type == 2) {
         /* commonly used (specific use cases)
@@ -174,7 +169,7 @@ void derive_poc(DPB *dpb, Picture *pic) {
 
         int prevFrameNum = dpb->prevPic == NULL ? 0 : dpb->prevPic->frame_num;
         int prevFrameNumOffset = 0;
-        if (!pic->sh->idr_pic_flag) {
+        if (!pic->sh->idr_pic_flag && dpb->prevPic) { // no previous picture if the stream does not start with an IDR one
             prevFrameNumOffset = dpb->mmco_5_prev_occured ? 0 : dpb->prevPic->frame_num_offset;
         }
         if (pic->sh->idr_pic_flag) {
@@ -243,33 +238,21 @@ static void dpb_empty_ref_lists(DPB *dpb) {
     dpb->effective_ref_idx_l1_active = 0;
 }
 
+/* the picture goes to the output queue, it is not given back to the pool before the caller is done with it */
 static void output_pic(int idx, DPB *dpb) {
     Picture *pic = dpb->slots[idx];
 
-    if (dpb->pictures_dumped == (size_t)picture_to_find) {
-        // stderr to see it better
-        fprintf(stderr, "Picture %d : POC:%d frame_num:%d\n", picture_to_find, pic->poc, pic->frame_num);
-    }
-
     if (!pic->non_existing) {
-        dump_picture(pic, dpb->ctx);
-        pic->output_idx = dpb->pictures_dumped;
-
-        if (dpb->ctx->cli_options->dump_info && pic->view_idx == 0) {
-            write_frame_header_json(pic, pic->json_payload);
-            write_frame_json(dpb->ctx, pic->json_payload);
-        }
+        output_queue_append(dpb->ctx->output_queue, pic, dpb->ctx);
     }
     pic->is_output = true;
-    dpb->pictures_dumped++;
-
 }
 
 static void remove_unused_pic(int idx, DPB *dpb) {
     Picture *pic = dpb->slots[idx];
     if (!pic || pic->dpb_status != UNUSED_REF) return;
 
-    pic_pool_getback(pic, dpb->ctx->pool, dpb->ctx);
+    pic_pool_getback(pic, dpb->ctx->pool);
     dpb->fullness--;
     dpb->slots[idx] = NULL;
 }
@@ -280,7 +263,7 @@ static void output_and_free_pic(int idx, DPB *dpb) {
 
     if (!pic->is_output) output_pic(idx, dpb);
 
-    pic_pool_getback(pic, dpb->ctx->pool, dpb->ctx);
+    pic_pool_getback(pic, dpb->ctx->pool);
     dpb->fullness--;
     dpb->slots[idx] = NULL;
 }
@@ -324,6 +307,7 @@ static int bump(DPB *dpb) {
                 idx = i;
             }
         }
+        DEC_CHECK(dpb->ctx, idx != -1, UNDO264_ERR_BITSTREAM, "the DPB is full of reference pictures");
         output_pic(idx, dpb);
     }
 }
@@ -340,7 +324,7 @@ static int sliding_window_marking(SliceHeader *sh, DPB *dpb) {
     }
     if (numShortTerm + numLongTerm == _max(sh->sps->max_num_ref_frames, 1)) {
         int minFrameNumWrap = INT32_MAX;
-        int minIdx = 0;
+        int minIdx = -1;
         for (int i = 0; i < dpb->slots_size; i++) {
             Picture *pic = dpb->slots[i];
             if (pic != NULL && pic->dpb_status == SHORT_TERM_REF && pic->frame_num_wrap < minFrameNumWrap) {
@@ -348,7 +332,10 @@ static int sliding_window_marking(SliceHeader *sh, DPB *dpb) {
                 minIdx = i;
             }
         }
+        DEC_CHECK(dpb->ctx, minIdx != -1, UNDO264_ERR_BITSTREAM, "no short-term reference picture to remove from the DPB");
         dpb->slots[minIdx]->dpb_status = UNUSED_REF;
+        LOG_DEBUG(dpb->ctx, "view %d: sliding window, frame_num %d (POC %d) is not a reference anymore",
+            dpb->view_idx, dpb->slots[minIdx]->frame_num, dpb->slots[minIdx]->poc);
         return minIdx;
     }
     return -1;
@@ -373,7 +360,7 @@ static void mark_st_pic_unused(DPB *dpb, int picNum) {
     if (pic) {
         pic->dpb_status = UNUSED_REF;
     } else {
-        printf("warning: MMCO 1 tried to modify a non-existing picture, ignoring\n");
+        LOG_WARN(dpb->ctx, "MMCO 1: no short-term picture with PicNum %d, ignored", picNum);
     }
 }
 static void mark_lt_pic_unused(DPB *dpb, int ltPicNum) {
@@ -381,7 +368,7 @@ static void mark_lt_pic_unused(DPB *dpb, int ltPicNum) {
     if (pic) {
         pic->dpb_status = UNUSED_REF;
     } else {
-        printf("warning: MMCO 2 tried to modify a non-existing picture, ignoring\n");
+        LOG_WARN(dpb->ctx, "MMCO 2: no long-term picture with LongTermPicNum %d, ignored", ltPicNum);
     }
 }
 static void assign_lt_idx_to_st_pic(DPB *dpb, int picNum, int lt_frame_idx) {
@@ -397,7 +384,7 @@ static void assign_lt_idx_to_st_pic(DPB *dpb, int picNum, int lt_frame_idx) {
         pic->dpb_status = LONG_TERM_REF;
         pic->long_term_frame_idx = lt_frame_idx;
     } else {
-        printf("warning: MMCO 3 tried to modify a non-existing picture, ignoring\n");
+        LOG_WARN(dpb->ctx, "MMCO 3: no short-term picture with PicNum %d, ignored", picNum);
     }
 }
 static void decode_max_lt_frame_idx(DPB *dpb, int max_lt_frame_idx) {
@@ -446,22 +433,28 @@ static void process_mmcos(Picture *pic, const Undo264Context *ctx) {
 
             if (mmco == 1) {
                 uint32_t diff_pic_nums = read_ue(mmco_br) + 1;
+                LOG_DEBUG(ctx, "MMCO 1: short-term picture with PicNum %d marked as unused", (int)(pic->frame_num - diff_pic_nums));
                 mark_st_pic_unused(ctx->dpb, pic->frame_num - diff_pic_nums);
             }
             if (mmco == 2) {
                 uint32_t lt_pic_num = read_ue(mmco_br);
+                LOG_DEBUG(ctx, "MMCO 2: long-term picture with LongTermPicNum %u marked as unused", lt_pic_num);
                 mark_lt_pic_unused(ctx->dpb, lt_pic_num);
             }
             if (mmco == 3) {
                 uint32_t diff_pic_nums = read_ue(mmco_br) + 1;
                 uint32_t lt_frame_idx = read_ue(mmco_br);
+                LOG_DEBUG(ctx, "MMCO 3: short-term picture with PicNum %d becomes long-term, LongTermFrameIdx %u",
+                    (int)(pic->frame_num - diff_pic_nums), lt_frame_idx);
                 assign_lt_idx_to_st_pic(ctx->dpb, pic->frame_num - diff_pic_nums, lt_frame_idx);
             }
             if (mmco == 4) {
                 uint32_t max_lt_frame_idx = read_ue(mmco_br) - 1;
+                LOG_DEBUG(ctx, "MMCO 4: long-term pictures with LongTermFrameIdx > %d marked as unused", (int)max_lt_frame_idx);
                 decode_max_lt_frame_idx(ctx->dpb, max_lt_frame_idx);
             }
             if (mmco == 5) {
+                LOG_DEBUG(ctx, "MMCO 5: every reference picture marked as unused, DPB flushed");
                 mark_all_unused(ctx->dpb);
                 ctx->dpb->mmco_5_prev_occured = true;
                 pic->frame_num = 0;
@@ -477,6 +470,7 @@ static void process_mmcos(Picture *pic, const Undo264Context *ctx) {
             }
             if (mmco == 6) {
                 uint32_t lt_frame_idx = read_ue(mmco_br);
+                LOG_DEBUG(ctx, "MMCO 6: current picture becomes long-term, LongTermFrameIdx %u", lt_frame_idx);
                 mark_curr_pic_lt(ctx->dpb, lt_frame_idx);
             }
         } while (mmco != 0);
@@ -490,20 +484,23 @@ static void process_mmcos(Picture *pic, const Undo264Context *ctx) {
 
 /** ==================== REFERENCE PICTURE LISTS MANAGEMENT ==================== **/
 
-#if SLICES_LOG
-static void print_ref_lists(Picture *pic, DPB *dpb) {
-    printf("** CurrPOC: %d L0:\n", pic->poc);
-    for (unsigned i = 0; i < pic->sh->num_ref_idx_l0_active_minus1+1; i++) {
-        printf("   %d -> POC: %3d PicNum: %3d\n", i, dpb->refs[L0][1+i]->poc, dpb->refs[L0][1+i]->pic_num);
-    }
-    if (IS_B_SLICE(pic->sh->slice_type)) {
-        printf("** CurrPOC: %d L1:\n", pic->poc);
-        for (unsigned i = 0; i < pic->sh->num_ref_idx_l1_active_minus1+1; i++) {
-            printf("   %d -> POC: %3d PicNum: %3d\n", i, dpb->refs[L1][1+i]->poc, dpb->refs[L1][1+i]->pic_num);
+/* the final reference lists of a slice, one line per list: "refIdx: picture" */
+static void log_ref_lists(const SliceHeader *sh, const DPB *dpb) {
+    for (int list = L0; list <= (IS_B_SLICE(sh->slice_type) ? L1 : L0); list++) {
+        LogLine line = {0};
+        unsigned size = (list == L0 ? sh->num_ref_idx_l0_active_minus1 : sh->num_ref_idx_l1_active_minus1) + 1;
+
+        for (unsigned i = 0; i < size; i++) {
+            const Picture *pic = dpb->refs[list][1+i];
+            log_line_add(&line, "%s%u: ", i ? ", " : "", i);
+            if (pic == NULL || pic == &EMPTY_PICTURE) log_line_add(&line, "missing");
+            else if (pic->view_idx != dpb->view_idx)  log_line_add(&line, "view %d", pic->view_idx);
+            else if (pic->dpb_status == LONG_TERM_REF) log_line_add(&line, "POC %d (long-term %d)", pic->poc, pic->long_term_frame_idx);
+            else                                      log_line_add(&line, "POC %d (PicNum %d)", pic->poc, pic->pic_num);
         }
+        LOG_DEBUG(dpb->ctx, "  RefPicList%d: %s", list, line.text);
     }
 }
-#endif
 
 /* G.8.2.1: the inter-view reference pictures come after the temporal references of the initial lists.
  * They are put right after them whatever num_ref_idx_active is: what is past it is dropped anyway, so this
@@ -685,7 +682,7 @@ static void ref_pic_list_modif_st(Slice *slice, bool is_l0, int *refIdxLX, int m
 
     Picture *refpic = findRefPic(dpb, returnPicNum, picNumLX, shortTermCriteria);
     if (!refpic) {
-        printf("warning: a reference list modification points at a short-term picture that is not there, ignoring\n");
+        LOG_WARN(ctx, "RefPicList%d modification: no short-term picture with PicNum %d, ignored", is_l0 ? L0 : L1, picNumLX);
         return;
     }
     for (int cIdx = num_ref_frames_active; cIdx > *refIdxLX; cIdx--) {
@@ -710,7 +707,7 @@ static void ref_pic_list_modif_lt(Slice *slice, bool is_l0,  int *refIdxLX, int 
 
     Picture *refpic = findRefPic(dpb, returnLTPicNum, lt_pic_num, longTermCriteria);
     if (!refpic) {
-        printf("warning: a reference list modification points at a long-term picture that is not there, ignoring\n");
+        LOG_WARN(ctx, "RefPicList%d modification: no long-term picture with LongTermPicNum %d, ignored", is_l0 ? L0 : L1, lt_pic_num);
         return;
     }
     for (int cIdx = num_ref_idx_lX_active; cIdx > *refIdxLX; cIdx--) {
@@ -756,7 +753,7 @@ static void ref_pic_list_modif_view(Slice *slice, bool is_l0, int *refIdxLX, int
     Picture *refpic = dpb->iv_refs[list][picViewIdxLX];
     if (!refpic) {
         /* "an inter-view prediction reference that does not exist shall not be in the modified RefPicListX" */
-        printf("warning: a reference list modification points at a view component that is not there, ignoring\n");
+        LOG_WARN(ctx, "RefPicList%d modification: the inter-view reference %d is missing, ignored", list, picViewIdxLX);
         return;
     }
     for (int cIdx = num_ref_idx_lX_active; cIdx > *refIdxLX; cIdx--) {
@@ -781,44 +778,42 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
 
         if (is_l0 ? (type%5 == 2 || type%5 == 4) : (type%5 != 1)) continue;
 
-        #ifdef SLICES_LOG
-            printf("  * l%d modifications\n", list);
-        #endif
         int refIdxLX = 0;
         int modif_flag = read_u(br, 1);
-        if (!modif_flag) {
-            #ifdef SLICES_LOG
-                printf("    no modification\n");
-            #endif
-            continue;
-        }
+        if (!modif_flag) continue;
 
         uint32_t modif_idc = 0;
         do {
             modif_idc = read_ue(br);
-            #ifdef SLICES_LOG
-                printf("   modif_idc:%d\n", modif_idc);
-            #endif
+            /* there should not be more of them than num_ref_idx_active, but the ones past it are harmless as long as they
+             * stay in the list */
+            DEC_CHECK(ctx, modif_idc == 3 || refIdxLX <= MAX_NUM_REF_PICTURES, UNDO264_ERR_BITSTREAM,
+                "too many modifications of RefPicList%d", list);
             if (modif_idc == 0 || modif_idc == 1) {
                 uint32_t abs_diff = read_ue(br) + 1;
+                LOG_DEBUG(ctx, "  RefPicList%d modification: refIdx %d, short-term, abs_diff_pic_num %c%u",
+                    list, refIdxLX, modif_idc == 0 ? '-' : '+', abs_diff);
                 ref_pic_list_modif_st(slice, is_l0, &refIdxLX, modif_idc, abs_diff, maxFrameNum, ctx);
             } else if (modif_idc == 2) {
                 uint32_t lt_pic_num = read_ue(br);
+                LOG_DEBUG(ctx, "  RefPicList%d modification: refIdx %d, long-term, LongTermPicNum %u", list, refIdxLX, lt_pic_num);
                 ref_pic_list_modif_lt(slice, is_l0, &refIdxLX, lt_pic_num, maxLtIdx, ctx);
             } else if (modif_idc == 4 || modif_idc == 5) {
-                DEC_CHECK(ctx, mvc, UNDO_ERR_BITSTREAM,
+                DEC_CHECK(ctx, mvc, UNDO264_ERR_BITSTREAM,
                     "modification_of_pic_nums_idc %u is only valid in a coded slice extension", modif_idc);
                 uint32_t abs_diff = read_ue(br) + 1; // abs_diff_view_idx_minus1 + 1
+                LOG_DEBUG(ctx, "  RefPicList%d modification: refIdx %d, inter-view, abs_diff_view_idx %c%u",
+                    list, refIdxLX, modif_idc == 4 ? '-' : '+', abs_diff);
                 ref_pic_list_modif_view(slice, is_l0, &refIdxLX, modif_idc, abs_diff, ctx);
             } else if (modif_idc != 3) {
-                DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid modification_of_pic_nums_idc: %u", modif_idc);
+                DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid modification_of_pic_nums_idc: %u", modif_idc);
             }
         } while (modif_idc != 3);
     }
 
-#if SLICES_LOG
-    print_ref_lists(ctx->curr_pic, ctx->dpb);
-#endif
+    if (LOG_ENABLED(ctx, UNDO264_LOG_DEBUG) && !IS_I_SLICE(type) && !IS_SI_SLICE(type)) {
+        log_ref_lists(slice->sh, ctx->dpb);
+    }
 }
 
 /* 7.3.3.3 */
@@ -834,9 +829,10 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
         && !sh->idr_pic_flag) {
 
         if (!sh->sps->gaps_in_frame_num_allowed_flag) {
-            printf("warning: disallowed gap in frame_num detected\n");
+            LOG_WARN(dpb->ctx, "gap in frame_num (%d -> %u) that the SPS does not allow, pictures may have been lost",
+                dpb->prevPic->frame_num, sh->frame_num);
         } else {
-            printf("resolving gap in frame_num\n");
+            LOG_DEBUG(dpb->ctx, "gap in frame_num: %d -> %u", dpb->prevPic->frame_num, sh->frame_num);
         }
 
         int curr_frame_num = dpb->prevPic->frame_num;
@@ -856,8 +852,8 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
             }
 
 
-            Picture *nonExistingPic        = pic_pool_get(dpb->ctx->pool);
-            DEC_CHECK(dpb->ctx, nonExistingPic != NULL, UNDO_ERR_LIMIT,
+            Picture *nonExistingPic        = pic_pool_get(dpb->ctx->pool, dpb->ctx);
+            DEC_CHECK(dpb->ctx, nonExistingPic != NULL, UNDO264_ERR_LIMIT,
                 "no free picture in the pool to fill a gap in frame_num");
             /* a non-existing picture belongs to the view whose gap it fills: without it, the short-term
              * pictures of a non-base view would be taken for inter-view references (see picNum()) */
@@ -882,6 +878,7 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
                 idx = bump(dpb);
             }
 
+            LOG_DEBUG(dpb->ctx, "view %d: non-existing picture with frame_num %d in slot %d", dpb->view_idx, curr_frame_num, idx);
             dpb->slots[idx] = nonExistingPic;
             dpb->prevPic = nonExistingPic;
             dpb->fullness++;
@@ -905,9 +902,6 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
             do {
                 mmco = read_ue(br);
 
-                #ifdef SLICES_LOG
-                    printf("mmco:%d\n", mmco);
-                #endif
                 if (mmco == 1 || mmco == 3) {
                     read_ue(br); // diff_pic_nums - 1
                 }
@@ -921,10 +915,6 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
                     read_ue(br); // max_lt_frame_idx + 1
                 }
             } while (mmco != 0);
-        } else {
-            #ifdef SLICES_LOG
-                printf("no MMCOs\n");
-            #endif
         }
     }
 }
@@ -935,7 +925,7 @@ void dec_ref_pic_marking(DPB *dpb, Slice *slice, BitReader *br) {
 /** ==================== MISC UTILS ==================== **/
 
 /** table A-1 in Annex A (page 292) */
-static int get_dpb_size_in_pictures(SPS *sps, Undo264Context *ctx) {
+static int get_dpb_size_in_pictures(const SPS *sps, Undo264Context *ctx) {
     int size_mbs = sps->pic_width_in_mbs * sps->pic_height_in_map_units;
 
     int size = 0; // max dpb size in macroblocks
@@ -962,7 +952,7 @@ static int get_dpb_size_in_pictures(SPS *sps, Undo264Context *ctx) {
             case 51: size = 184320; break;
             case 52: size = 184320; break;
             default: {
-                DEC_FAIL(ctx, UNDO_ERR_BITSTREAM, "invalid level_idc: %d", sps->level_idc);
+                DEC_FAIL(ctx, UNDO264_ERR_BITSTREAM, "invalid level_idc: %d", sps->level_idc);
             }
         }
     }
@@ -987,15 +977,51 @@ void dpb_init(DPB *dpb, SPS *sps) {
 }
 
 void dpb_flush(DPB *dpb) {
+    LOG_DEBUG(dpb->ctx, "view %d: DPB flushed", dpb->view_idx);
 	for (int i = 0; i < dpb->slots_size; i++) {
 		output_and_free_oldest_pic(dpb);
 	}
 }
 
+void dpb_adapt_size(DPB *dpb, const SPS *sps) {
+    int slots_size = get_dpb_size_in_pictures(sps, dpb->ctx) + 1;
+    if (slots_size == dpb->slots_size) return;
+
+    Picture **slots = calloc_check(slots_size, sizeof(Picture*), dpb->ctx);
+    dpb_flush(dpb);
+    free(dpb->slots);
+    dpb->slots      = slots;
+    dpb->slots_size = slots_size;
+    dpb->fullness   = 0;
+    dpb->prevPic    = NULL;
+    LOG_INFO(dpb->ctx, "view %d: DPB of %d frames now", dpb->view_idx, slots_size - 1);
+}
+
+void dpb_reset(DPB *dpb) {
+    for (int i = 0; i < dpb->slots_size; i++) {
+        if (dpb->slots[i]) pic_pool_getback(dpb->slots[i], dpb->ctx->pool);
+        dpb->slots[i] = NULL;
+    }
+    for (int i = 0; i < dpb->lists_size; i++) {
+        dpb->refs[L0][i] = &EMPTY_PICTURE;
+        dpb->refs[L1][i] = &EMPTY_PICTURE;
+    }
+    dpb->effective_ref_idx_l0_active = 0;
+    dpb->effective_ref_idx_l1_active = 0;
+    dpb->num_iv_refs[L0] = dpb->num_iv_refs[L1] = 0;
+
+    dpb->fullness             = 0;
+    dpb->prevPic              = NULL;
+    dpb->mmco_5_prev_occured  = false;
+    dpb->prevPocMsb           = 0;
+    dpb->prevPocLsb           = 0;
+    dpb->curr_pic_dpb_id      = 1;
+}
+
 void dpb_free(DPB *dpb) {
     for (int i = 0; i < dpb->slots_size; i++) {
         if (dpb->slots[i] != NULL) {
-            pic_pool_getback(dpb->slots[i], dpb->ctx->pool, dpb->ctx);
+            pic_pool_getback(dpb->slots[i], dpb->ctx->pool);
         }
     }
     free(dpb->slots);
@@ -1008,6 +1034,7 @@ void store_picture(DPB *dpb, Picture *pic) {
 
     dpb->mmco_5_prev_occured = false;
     if (pic->sh->idr_pic_flag) {
+        LOG_DEBUG(dpb->ctx, "view %d: IDR picture, DPB flushed", dpb->view_idx);
         for (int i = 0; i < dpb->slots_size; i++) {
             output_and_free_oldest_pic(dpb);
         }
@@ -1067,4 +1094,205 @@ void store_picture(DPB *dpb, Picture *pic) {
     dpb->slots[index] = pic;
     dpb->prevPic = pic;
     dpb->fullness++;
+
+    LOG_DEBUG(dpb->ctx, "view %d: POC %d stored in slot %d as %s (%d of %d slots used)", dpb->view_idx, pic->poc, index,
+        pic->dpb_status == LONG_TERM_REF ? "a long-term reference" :
+        pic->dpb_status == SHORT_TERM_REF ? "a short-term reference" : "a non-reference picture",
+        dpb->fullness, dpb->slots_size);
+}
+
+
+
+
+/** ==================== OUTPUT QUEUE ==================== **/
+
+/* i-th frame of the queue, 0 being the oldest one */
+static always_inline QueuedFrame *queue_frame(FrameOutputQueue *queue, int i) {
+    return &queue->frames[(queue->oldest_frame_pos + i) % OUTPUT_QUEUE_SIZE];
+}
+static always_inline const QueuedFrame *queue_frame_const(const FrameOutputQueue *queue, int i) {
+    return &queue->frames[(queue->oldest_frame_pos + i) % OUTPUT_QUEUE_SIZE];
+}
+
+/* all its views were output by their DPB, it can be handed out */
+static always_inline bool frame_complete(const QueuedFrame *qf) {
+    return qf->nb_views_ready == qf->nb_views;
+}
+/* all its pictures were returned to the caller: it is the held frame */
+static always_inline bool frame_fetched(const QueuedFrame *qf) {
+    return qf->frame_info.next_view == qf->nb_views;
+}
+
+/* the dumps are those of the held frame, their buffers are kept for the next one */
+static void clear_dumps(FrameOutputQueue *queue) {
+    for (int i = 0; i < UNDO264_MAX_VIEWS; i++) sb_clear(&queue->dumps[i]);
+}
+
+/* the pictures that their DPB is done with go back to the pool, the others are left to their DPB */
+static void release_frame(QueuedFrame *qf, Undo264Context *ctx) {
+    for (int i = 0; i < qf->nb_views_ready; i++) {
+        Picture *pic = qf->views[i];
+        pic->queued = false;
+        if (pic->dpb_released) {
+            pic->dpb_released = false;
+            pic_pool_getback(pic, ctx->pool);
+        }
+        qf->views[i] = NULL;
+    }
+    qf->nb_views_ready = 0;
+}
+
+static void fill_picture_out(Undo264Picture *out, const Picture *pic, long output_idx) {
+    /* the planes start at the first sample of the cropped picture */
+    int top  = pic->cropTopY;
+    int left = pic->cropLeftY;
+
+    out->planes[0] = pic->luma + top       * pic->widthY + left;
+    out->planes[1] = pic->cb   + (top / 2) * pic->widthC + left / 2;
+    out->planes[2] = pic->cr   + (top / 2) * pic->widthC + left / 2;
+    out->stride_y  = pic->widthY;
+    out->stride_c  = pic->widthC;
+    out->width_y   = pic->widthCropY;
+    out->height_y  = pic->heightCropY;
+    out->width_c   = pic->widthCropC;
+    out->height_c  = pic->heightCropC;
+    out->chroma_format_idc = pic->chroma_format_idc;
+
+    out->view_idx   = pic->view_idx;
+    out->view_id    = pic->view_id;
+    out->poc        = pic->poc;
+    out->frame_num  = pic->frame_num;
+    out->decode_idx = (long)pic->dec_idx;
+    out->output_idx = output_idx;
+    out->idr        = pic->sh->idr_pic_flag;
+}
+
+
+void output_queue_free(FrameOutputQueue *queue) {
+    if (!queue) return;
+    /* the pictures belong to the pool, the Undo264Picture structs are part of the queue */
+    for (int i = 0; i < UNDO264_MAX_VIEWS; i++) sb_free(&queue->dumps[i]);
+    free(queue);
+}
+
+void output_queue_append(FrameOutputQueue *queue, Picture *pic, Undo264Context *ctx) {
+    DEC_CHECK(ctx, pic->au_num_views > 0, UNDO264_ERR_INTERNAL,
+        "picture (view %d, POC %d) output before the end of its access unit", pic->view_idx, pic->poc);
+
+    /* a view of a frame that is in the queue and misses views: usually the newest frame, which the base view of
+     * the access unit has just opened. But when the DPBs of all the views are flushed (end of the stream, new SPS),
+     * every base view picture comes out before the pictures of the other views, which then go to older frames */
+    QueuedFrame *qf = NULL;
+    for (int i = queue->fullness - 1; i >= 0; i--) {
+        QueuedFrame *f = queue_frame(queue, i);
+        if (f->au_idx == pic->au_idx && !frame_complete(f)) {
+            qf = f;
+            break;
+        }
+    }
+
+    /* otherwise the picture opens the next frame */
+    if (!qf) {
+        DEC_CHECK(ctx, queue->fullness < OUTPUT_QUEUE_SIZE, UNDO264_ERR_INTERNAL,
+            "output queue full (%d frames waiting to be fetched)", queue->fullness);
+
+        qf = queue_frame(queue, queue->fullness++);
+        qf->au_idx         = pic->au_idx;
+        qf->nb_views       = pic->au_num_views;
+        qf->nb_views_ready = 0;
+
+        Undo264FrameInfo *info = &qf->frame_info;
+        memset(info, 0, sizeof(*info));
+        info->num_views         = qf->nb_views;
+        info->next_view         = 0;
+        info->width             = pic->widthCropY;  // all the views have the dimensions of the base view
+        info->height            = pic->heightCropY;
+        info->chroma_format_idc = pic->chroma_format_idc;
+        info->output_idx        = queue->frames_appended++;
+        info->has_dump          = pic->dump_info;  // the same for all the views of an access unit
+    }
+    Undo264FrameInfo *info = &qf->frame_info;
+
+    /* the views of a frame are returned in view order index order, base view first, whatever order their DPBs
+     * output them in */
+    int pos = qf->nb_views_ready;
+    while (pos > 0 && qf->views[pos-1]->view_idx > pic->view_idx) {
+        qf->views    [pos] = qf->views    [pos-1];
+        qf->views_out[pos] = qf->views_out[pos-1];
+        info->view_id[pos] = info->view_id[pos-1];
+        pos--;
+    }
+    qf->views[pos] = pic;
+    pic->output_idx = (size_t)info->output_idx;
+    fill_picture_out(&qf->views_out[pos], pic, info->output_idx);
+    info->view_id[pos] = pic->view_id;
+    qf->nb_views_ready++;
+    pic->queued = true;
+
+    /* the frame's POC and IDR-ness are those of its base view, or of its first view while the base view is missing */
+    if (pos == 0) {
+        info->poc = pic->poc;
+        info->idr = pic->sh->idr_pic_flag;
+    }
+
+    LOG_DEBUG(ctx, "output: view %d, POC %d in frame %ld (%d of %d views)", pic->view_idx, pic->poc,
+        info->output_idx, qf->nb_views_ready, qf->nb_views);
+}
+
+const Undo264FrameInfo *output_queue_peek_info(const FrameOutputQueue *queue) {
+    if (queue->fullness == 0) return NULL;
+
+    /* skip the held frame */
+    int i = frame_fetched(queue_frame_const(queue, 0)) ? 1 : 0;
+    if (i >= queue->fullness) return NULL;
+
+    const QueuedFrame *qf = queue_frame_const(queue, i);
+    return frame_complete(qf) ? &qf->frame_info : NULL;
+}
+
+const Undo264Picture *output_queue_get_picture(FrameOutputQueue *queue, Undo264Context *ctx) {
+    if (queue->fullness == 0) return NULL;
+
+    QueuedFrame *qf = queue_frame(queue, 0);
+    if (frame_fetched(qf)) {
+        /* the held frame is only released when the first picture of the next frame is returned */
+        if (queue->fullness < 2 || !frame_complete(queue_frame(queue, 1))) return NULL;
+
+        LOG_DEBUG(ctx, "output: frame %ld released", qf->frame_info.output_idx);
+        release_frame(qf, ctx);
+        clear_dumps(queue);
+        queue->oldest_frame_pos = (queue->oldest_frame_pos + 1) % OUTPUT_QUEUE_SIZE;
+        queue->fullness--;
+        qf = queue_frame(queue, 0);
+    }
+
+    if (!frame_complete(qf)) return NULL;
+    return &qf->views_out[qf->frame_info.next_view++];
+}
+
+const char *output_queue_get_dump(FrameOutputQueue *queue, size_t *len) {
+    if (queue->fullness == 0) return NULL;
+
+    /* the last picture returned is always in the oldest frame, which stays in the queue until the next one is fetched */
+    const QueuedFrame *qf = queue_frame_const(queue, 0);
+    int view = qf->frame_info.next_view - 1;
+    if (view < 0 || !qf->views[view]->dump_info) return NULL;
+
+    StrBuf *sb = &queue->dumps[view];
+    if (sb->len == 0) {
+        write_picture_json(sb, &qf->views_out[view], qf->views[view]->json_payload);
+    }
+
+    const char *dump = sb_cstr(sb);
+    if (len) *len = dump ? sb->len : 0;
+    return dump;
+}
+
+void output_queue_clear(FrameOutputQueue *queue, Undo264Context *ctx) {
+    for (int i = 0; i < queue->fullness; i++) {
+        release_frame(queue_frame(queue, i), ctx);
+    }
+    clear_dumps(queue);
+    queue->fullness = 0;
+    queue->oldest_frame_pos = 0;
 }

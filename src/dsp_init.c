@@ -125,7 +125,7 @@ static void dsp_init_c(const Undo264Context *ctx) {
 void dsp_init(const Undo264Context *ctx) {
     dsp_init_c(ctx);
 #if ARCH_X86
-    if (ctx->cli_options->use_simd) {
+    if (ctx->settings.simd) {
         dsp_init_x86(ctx);
     }
 #endif

@@ -6,20 +6,34 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "decoder.h"
+#include "undo264_internal.h"
 
 extern int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) {
-    Undo264Context *ctx = undo264_context_make();
-    decoder_init(ctx);
-    ctx->data = Data;
-    ctx->data_size = Size;
+    Undo264Settings settings = {
+        .all_views = true,
+        .dump_info = false,
+        .simd = UNDO264_SIMD_ALL,
+        .deblock = true
+    };
+    Undo264Decoder *dec = undo264_alloc(&settings);
 
-    ctx->cli_options->dump_frames = false;
-    ctx->cli_options->use_simd = false;
+    const uint8_t *nal = undo264_find_start_code(Data, Data + Size);
+    for (;;) {
+        int ret = undo264_decode_nal(dec, nal, Data + Size, &nal);
+        if (ret == UNDO264_END) undo264_flush(dec);
+        else if (ret != UNDO264_OK && ret != UNDO264_AGAIN) break;
 
-    undo_status st = decoder_run(ctx);
+        Undo264FrameInfo info;
+        while (undo264_get_next_frame_info(dec, &info) == UNDO264_OK) {
+            for (int v = 0; v < info.num_views; v++) {
+                Undo264Picture pic;
+                undo264_get_frame(dec, &pic);
+            }
+        }
+        if (ret == UNDO264_END) break;
+    }
 
-    decoder_free(ctx);
+    undo264_free(&dec);
 
     return 0;  // Non-zero return values are reserved for future use.
 }

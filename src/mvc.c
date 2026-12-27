@@ -5,6 +5,7 @@
 #include "mvc.h"
 
 #include "error.h"
+#include "log.h"
 #include "ps.h"
 #include "util/expgolomb.h"
 
@@ -35,6 +36,7 @@ void mvc_switch_view(Undo264Context *ctx, int view_idx) {
     if (view_idx == mvc->cur_view_idx && ctx->dpb == mvc->dpbs[view_idx]) return;
 
     mvc->max_lt_idx[mvc->cur_view_idx] = ctx->maxLongTermFrameIdx;
+    LOG_DEBUG(ctx, "view %d -> view %d", mvc->cur_view_idx, view_idx);
     mvc->cur_view_idx = view_idx;
     ctx->dpb = mvc->dpbs[view_idx];
     ctx->maxLongTermFrameIdx = mvc->max_lt_idx[view_idx];
@@ -59,12 +61,31 @@ void mvc_reset_views(Undo264Context *ctx) {
     }
     mvc->au_count = 0;
     mvc->au_started = false;
+    mvc->au_num_pics = 0;
 }
 
 void mvc_flush_all(Undo264Context *ctx) {
     MvcState *mvc = ctx->mvc;
     for (int i = 0; i < MAX_MVC_VIEWS; i++) {
         if (mvc->dpbs[i]) dpb_flush(mvc->dpbs[i]);
+    }
+    /* the access unit is over */
+    mvc->au_count = 0;
+    mvc->au_started = false;
+    mvc->au_num_pics = 0;
+}
+
+void mvc_reset_decoding(Undo264Context *ctx) {
+    MvcState *mvc = ctx->mvc;
+    mvc_switch_view(ctx, 0);
+
+    DPB *dpbs[MAX_MVC_VIEWS];
+    memcpy(dpbs, mvc->dpbs, sizeof(dpbs));
+    memset(mvc, 0, sizeof(*mvc));
+    memcpy(mvc->dpbs, dpbs, sizeof(dpbs));
+
+    for (int i = 0; i < MAX_MVC_VIEWS; i++) {
+        if (mvc->dpbs[i]) dpb_reset(mvc->dpbs[i]);
     }
 }
 
@@ -87,7 +108,7 @@ static void check_view_sps(Undo264Context *ctx, const SPS *view) {
         view->bit_depth_chroma_minus8 == base->bit_depth_chroma_minus8 &&
         view->crop_left_offset == base->crop_left_offset && view->crop_right_offset == base->crop_right_offset &&
         view->crop_top_offset == base->crop_top_offset && view->crop_bottom_offset == base->crop_bottom_offset,
-        UNDO_ERR_UNSUPPORTED, "a non-base view has other dimensions than the base view");
+        UNDO264_ERR_UNSUPPORTED, "a non-base view has other dimensions than the base view");
 }
 
 bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
@@ -95,7 +116,10 @@ bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
     ParamSets *ps = ctx->ps;
     BitReader *br = ctx->br;
 
-    if (!nal->mvc.valid || !mvc->au_started || !ctx->pic_pool_initialized) return false;
+    if (!nal->mvc.valid || !mvc->au_started || !ctx->pic_pool_initialized) {
+        LOG_DEBUG(ctx, "coded slice extension ignored: %s", nal->mvc.valid ? "no base view component before it" : "not a MVC one");
+        return false;
+    }
 
     /* first_mb_in_slice, slice_type, pic_parameter_set_id: the PPS gives the subset SPS, which gives the view */
     read_ue(br);
@@ -103,16 +127,25 @@ bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
     unsigned pps_id = read_ue(br);
     bitreader_init(br, nal_payload(nal), nal_payload_size(nal));
 
-    if (pps_id >= MAX_PPS_COUNT || !ps->pps_list[pps_id]) return false;
+    if (pps_id >= MAX_PPS_COUNT || !ps->pps_list[pps_id]) {
+        LOG_WARN(ctx, "coded slice extension ignored: no PPS %u", pps_id);
+        return false;
+    }
     unsigned sps_id = ps->pps_list[pps_id]->sps_id;
-    if (sps_id >= MAX_SPS_COUNT || !ps->subset_sps_list[sps_id]) return false;
+    if (sps_id >= MAX_SPS_COUNT || !ps->subset_sps_list[sps_id]) {
+        LOG_WARN(ctx, "coded slice extension ignored: no supported subset SPS %u", sps_id);
+        return false;
+    }
     SubsetSPS *ssps = ps->subset_sps_list[sps_id];
 
     int view_idx = -1;
     for (unsigned i = 1; i < ssps->mvc.num_views; i++) {
         if (ssps->mvc.view_id[i] == nal->mvc.view_id) { view_idx = (int)i; break; }
     }
-    if (view_idx < 0) return false;
+    if (view_idx < 0) {
+        LOG_WARN(ctx, "coded slice extension ignored: view_id %u is not in subset SPS %u", nal->mvc.view_id, sps_id);
+        return false;
+    }
 
     if (!mvc->dpbs[view_idx]) {
         check_view_sps(ctx, &ssps->sps);
@@ -121,6 +154,7 @@ bool mvc_select_ext_slice(Undo264Context *ctx, const NalUnit *nal) {
         dpb->view_idx = view_idx;
         dpb->pic_id_base = view_idx * 32; // local ids go up to slots_size+1 <= 18
         dpb_init(dpb, &ssps->sps);
+        LOG_INFO(ctx, "view %d (view_id %u): first slice, DPB of %d frames", view_idx, nal->mvc.view_id, dpb->slots_size - 1);
         pic_pool_grow(ctx->pool, dpb->slots_size + 1, &ssps->sps, ctx);
         mvc->dpbs[view_idx] = dpb;
     }
@@ -146,7 +180,14 @@ void mvc_begin_picture(Undo264Context *ctx, Picture *pic, const NalUnit *nal) {
 
         mvc->au_count = 0;
         mvc->au_started = true;
+
+        mvc->au_num_pics = 0;
+        mvc->au_idx++;
+        mvc->au_dump_info = ctx->settings.dump_info;
     }
+    pic->au_idx = mvc->au_idx;
+    pic->au_num_views = 0; // known once the picture is decoded, see mvc_end_picture()
+    picture_set_dump_info(pic, mvc->au_dump_info, ctx);
 }
 
 void mvc_end_picture(Undo264Context *ctx, Picture *pic) {
@@ -155,6 +196,19 @@ void mvc_end_picture(Undo264Context *ctx, Picture *pic) {
         mvc->au[mvc->au_count].pic = pic;
         mvc->au[mvc->au_count].view_idx = pic->view_idx;
         mvc->au_count++;
+    }
+
+    /* every picture of the access unit learns how many views it has so far. The number is final by the time the
+     * output queue reads it: a picture is output either when a later picture of its view is stored (so its access
+     * unit is over, store_picture() bumps before the stored picture gets into the DPB), or by a flush, which only
+     * happens between access units (new SPS, end of the stream).
+     * For the same reason all the pictures of the current access unit are still in their DPB here, none of them
+     * went back to the pool */
+    if (mvc->au_num_pics < MAX_MVC_VIEWS) {
+        mvc->au_pics[mvc->au_num_pics++] = pic;
+    }
+    for (int i = 0; i < mvc->au_num_pics; i++) {
+        mvc->au_pics[i]->au_num_views = mvc->au_num_pics;
     }
 }
 
@@ -191,5 +245,13 @@ void mvc_build_inter_view_refs(Undo264Context *ctx, const NalUnit *nal, const Su
             }
         }
         dpb->num_iv_refs[list] = num_refs;
+
+        if (num_refs && LOG_ENABLED(ctx, UNDO264_LOG_DEBUG)) {
+            LogLine line = {0};
+            for (int j = 0; j < num_refs; j++) {
+                log_line_add(&line, " %u%s", ref_view_ids[j], dpb->iv_refs[list][j] ? "" : " (missing)");
+            }
+            LOG_DEBUG(ctx, "  %s inter-view references L%d, by view_id:%s", anchor ? "anchor" : "non-anchor", list, line.text);
+        }
     }
 }

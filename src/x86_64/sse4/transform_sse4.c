@@ -8,7 +8,7 @@
 #include "mb.h"
 #include "immintrin.h"
 #include "transform_common.h"
-#include "tests/profiler.h"
+
 #include "util/formulas.h"
 #include "util/mbutil.h"
 
