@@ -441,8 +441,7 @@ static always_inline void derive_temporal_direct_mv(Macroblock *mb, int partIdx,
         Picture *ref;
         MotionVector mvCol = get_colocated_mv(mb, partIdx, subPart, &list, &ref, ctx);
 
-        /* MapColToList0 (8.4.1.2.3): an index of L0, also when the colocated block was predicted from L1.
-         * The picture that the colocated block refers to may not be in the list of this slice if pictures were lost, and a
+        /* the picture that the colocated block refers to may not be in the list of this slice if pictures were lost, and a
          * colocated picture that fills a gap in frame_num refers to nothing */
         int8_t refIdxL0 = mvCol.ref_idx < 0 || !ref ? 0 : ref->lowest_list_index[L0];
         int8_t refIdxL1 = 0;
