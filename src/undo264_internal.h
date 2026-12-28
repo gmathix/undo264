@@ -95,9 +95,11 @@ typedef struct Undo264Context {
     /* what the reference lists of the current slice are in the macroblock state (MbRefs)
      * set up in setup_slice_refs() at the start of decoding a slice */
     struct {
-        uint16_t id[2][1 + MAX_NUM_REF_PICTURES + 1]; // dpb_pic_id of refs[list][1+ref_idx] ; 0 for ref_idx -1
-        int8_t   l0_idx[MAX_PIC_IDS];                 // lowest index in L0 of the picture with that id, -1 if it is not there
-                                                      // this used to be pic->lowest_list_index[L0]
+        uint16_t id[2][1 + MAX_NUM_REF_PICTURES + 1]; // dpb_pic_id of refs[list][1+ref_idx], 0 for ref_idx -1
+
+        /* temporal direct prediction only */
+        int8_t   l0_idx[MAX_PIC_IDS];                  // lowest index in L0 of the picture with that id, -1 if it is not there
+        int16_t  temporal_scale[MAX_NUM_REF_PICTURES]; // DistScaleFactor for each reference of L0, 256 when there is no scaling
     } slice_refs ;
 
 

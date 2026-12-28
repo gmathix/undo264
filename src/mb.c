@@ -358,284 +358,112 @@ void decode_i_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
 
 
 
-void decode_p_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
-    reset_motion_info(mb->mbAddr, ctx);
+/* inter prediction of the block of w x h pixels that starts at the 4x4 block blk */
+static void predict_block(Macroblock *mb, int blk, int w, int h, bool chroma, Undo264Context *ctx) {
+    MbRefs *refs = &mb->p_pic->refs[mb->mbAddr];
+    int part = blk_8x8_of(blk);
 
-    int chroma_at = slice->sh->sps->chroma_format_idc;
+    MotionVector mv[2];
+    for (int list = 0; list < 2; list++) {
+        int16_t *v = mb->p_pic->motion_val[mb->mbAddr][list][blk];
+        mv[list] = (MotionVector) {refs->idx[list][part], v[0], v[1]};
+    }
+    bool l0 = mv[L0].ref_idx >= 0;
+    bool l1 = mv[L1].ref_idx >= 0;
 
-    if (IS_INTRA(mb->mb_type)) {
-        decode_i_macroblock(mb, slice, ctx);
+    uint8_t *scratch_buf        = ctx->mc_scratch_buffers[(w * h) / 4 - 1];
+    uint8_t *scratch_buf_chroma = ctx->mc_scratch_buffers[(w * h) / 8 - 1];
+    int16_t *qpel_pass_buf      = ctx->qpel_pass_buffers[w / 4 - 1];
+
+    if (l0 && l1) {
+        uint8_t *temp_bi_buf        = ctx->mc_temp_bi_buffers[(w * h) / 4 - 1];
+        uint8_t *temp_bi_buf_chroma = ctx->mc_temp_bi_buffers[(w * h) / 8 - 1];
+        derive_pred_weights(mv[L0].ref_idx, mv[L1].ref_idx, true, true, ctx);
+
+        DISPATCH_PART_LUMA(inter_pred_bi, w, h, mb, blk, mv[L0], mv[L1], scratch_buf, temp_bi_buf, qpel_pass_buf, ctx);
+        if (chroma) {
+            DISPATCH_PART_CHROMA(inter_pred_chroma_bi, w / 2, h / 2, mb, blk, mv[L0], mv[L1], scratch_buf_chroma, temp_bi_buf_chroma, ctx);
+        }
     } else {
-        if (IS_SKIP(mb->mb_type)) {
-            derive_p_skip_mv(mb, ctx);
-        } else {
-            if (IS_16x16(mb->mb_type)) {
-                derive_16x16_mv(mb, L0, ctx);
-            } else if (IS_16x8(mb->mb_type)) {
-                derive_16x8_part_mv(mb, 0, L0, ctx);
-                derive_16x8_part_mv(mb, 1, L0, ctx);
-            } else if (IS_8x16(mb->mb_type)) {
-                derive_8x16_part_mv(mb, 0, L0, ctx);
-                derive_8x16_part_mv(mb, 1, L0, ctx);
-            } else if (IS_8x8(mb->mb_type)) {
-                derive_8x8_mv(mb, ctx);
-            }
+        int list = l0 ? L0 : L1;
+        derive_pred_weights(mv[list].ref_idx, mv[list].ref_idx, l0, l1, ctx);
+
+        DISPATCH_PART_LUMA(inter_pred_single, w, h, mb, blk, mv[list], list, scratch_buf, qpel_pass_buf, ctx);
+        if (chroma) {
+            DISPATCH_PART_CHROMA(inter_pred_chroma_single, w / 2, h / 2, mb, blk, mv[list], list, scratch_buf_chroma, ctx);
         }
+    }
+}
 
-        Picture *pic = mb->p_pic;
+static void predict_direct_8x8(Macroblock *mb, int part, bool chroma, Undo264Context *ctx) {
+    if (ctx->current_slice->sh->sps->direct_8x8_inference_flag) {
+        predict_block(mb, map_4x4[4*part], 8, 8, chroma, ctx);
+    } else {
+        for (int sub = 0; sub < 4; sub++) predict_block(mb, map_4x4[4*part + sub], 4, 4, chroma, ctx);
+    }
+}
 
-        int w = mb->u.pb.mb_info.mb_part_width;
-        int h = mb->u.pb.mb_info.mb_part_height;
+/* motion, then prediction */
+static void predict_inter_mb(Macroblock *mb, bool chroma, Undo264Context *ctx) {
+    int type = mb->mb_type;
 
-        if (w == 16 || h == 16) {
-            uint8_t *scratch_buf        = ctx->mc_scratch_buffers[(w * h) / 4 - 1];
-            uint8_t *scratch_buf_chroma = ctx->mc_scratch_buffers[(w * h) / 8 - 1];
-            int16_t *qpel_pass_buf      = ctx->qpel_pass_buffers[w / 4 - 1];
+    if (IS_16x16(type)) {
+        derive_16x16_mv(mb, ctx);
+        predict_block(mb, 0, 16, 16, chroma, ctx);
+    } else if (IS_SKIP(type) || IS_DIRECT(type)) {
+        bool same_motion = true;
+        if (IS_B_SLICE(mb->slice_type)) same_motion = derive_direct_mb_mv(mb, ctx);
+        else                            derive_p_skip_mv(mb, ctx);
 
-            for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
-                int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
-                MotionVector mv = (MotionVector) {
-                    pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
-                    pic->motion_val[mb->mbAddr][L0][pos4x4][0],
-                    pic->motion_val[mb->mbAddr][L0][pos4x4][1],
-                };
-                derive_pred_weights(mv.ref_idx, 0, true, false, ctx);
-
-                DISPATCH_PART_LUMA(inter_pred_single, w, h, mb, pos4x4, mv, L0, scratch_buf, qpel_pass_buf, ctx);
-                if (chroma_at != 0) {
-                    DISPATCH_PART_CHROMA(inter_pred_chroma_single, w / 2, h / 2, mb, pos4x4, mv, L0, scratch_buf_chroma, ctx);
-                }
-            }
+        if (same_motion) {
+            predict_block(mb, 0, 16, 16, chroma, ctx);
         } else {
-            for (int part = 0; part < 4; part++) {
-                int subW = mb->u.pb.sub_mb_info[part].mb_part_width;
-                int subH = mb->u.pb.sub_mb_info[part].mb_part_height;
-                uint8_t *scratch_buf        = ctx->mc_scratch_buffers[(subW * subH) / 4 - 1];
-                uint8_t *scratch_buf_chroma = ctx->mc_scratch_buffers[(subW * subH) / 16 - 1];
-                int16_t *qpel_pass_buf      = ctx->qpel_pass_buffers[subW / 4 - 1];
-
-                for (int subPart = 0; subPart < mb->u.pb.sub_mb_info[part].part_count; subPart++) {
-                    int pos4x4 = map_4x4[part*4] + (subW == 8 && subH == 4) * (subPart * 4) +
-                                                   (subW == 4 && subH == 8) * (subPart) +
-                                                   (subW == 4 && subH == 4) * (subPart + (subPart/2)*2);
-                    MotionVector mv = (MotionVector) {
-                        pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
-                        pic->motion_val[mb->mbAddr][L0][pos4x4][0],
-                        pic->motion_val[mb->mbAddr][L0][pos4x4][1],
-                    };
-                    derive_pred_weights(mv.ref_idx, 0, true, false, ctx);
-
-                    DISPATCH_PART_LUMA(inter_pred_single, subW, subH, mb, pos4x4, mv, L0, scratch_buf, qpel_pass_buf, ctx);
-                    if (chroma_at != 0) {
-                        DISPATCH_PART_CHROMA(inter_pred_chroma_single, subW / 2, subH / 2, mb, pos4x4, mv, L0, scratch_buf_chroma, ctx);
-                    }
-                }
-            }
+            for (int part = 0; part < 4; part++) predict_direct_8x8(mb, part, chroma, ctx);
         }
-
-
-        if (!IS_SKIP(mb->mb_type)) {
-            if (mb->t_8x8_flag) {
-                for (int i = 0; i < 4; i++) {
-                    if ((mb->residuals.cbp_luma >> i) & 1) {
-                        ctx->dsp->transform_8x8(mb, i, ctx);
-                    }
-                }
-            } else {
-                for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-                    if ((mb->residuals.cbp_luma >> i8x8) & 1) {
-                        for (int i4x4 = 0; i4x4 < 4; i4x4++) {
-                            ctx->dsp->transform_4x4(mb, map_4x4[i8x8*4+i4x4], ctx);
-                        }
-                    }
-                }
+    } else if (IS_16x8(type)) {
+        derive_two_parts_mv(mb, ctx);
+        predict_block(mb, 0, 16, 8, chroma, ctx);
+        predict_block(mb, 8, 16, 8, chroma, ctx);
+    } else if (IS_8x16(type)) {
+        derive_two_parts_mv(mb, ctx);
+        predict_block(mb, 0, 8, 16, chroma, ctx);
+        predict_block(mb, 2, 8, 16, chroma, ctx);
+    } else {
+        derive_8x8_mv(mb, ctx);
+        for (int part = 0; part < 4; part++) {
+            PB_MbInfo *info = &mb->u.pb.sub_mb_info[part];
+            if (IS_SUB_DIRECT(info->type)) {
+                predict_direct_8x8(mb, part, chroma, ctx);
+                continue;
             }
-            if (chroma_at != 0) {
-                ctx->dsp->transform_chroma(mb, ctx);
+            for (int sub = 0; sub < info->part_count; sub++) {
+                predict_block(mb, map_4x4[4*part] + sub_part_offset(info, sub, 4), info->mb_part_width, info->mb_part_height, chroma, ctx);
             }
         }
     }
 }
 
 
-void decode_b_macroblock(Macroblock *mb,  Slice *slice, Undo264Context *ctx) {
-    reset_motion_info(mb->mbAddr, ctx);
-
-
-    int chroma_at = slice->sh->sps->chroma_format_idc;
-
-
+void decode_pb_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
     if (IS_INTRA(mb->mb_type)) {
         decode_i_macroblock(mb, slice, ctx);
-    } else {
-        if (IS_SKIP(mb->mb_type) || IS_DIRECT(mb->mb_type)) {
-            for (int part = 0; part < 4; part++) {
-                derive_direct_mv(mb, part, ctx);
-            }
-        } else if (IS_16x16(mb->mb_type)) {
-            if (mb->mb_type & MB_TYPE_P0L0) derive_16x16_mv(mb, L0, ctx);
-            if (mb->mb_type & MB_TYPE_P0L1) derive_16x16_mv(mb, L1, ctx);
-        } else if (IS_16x8(mb->mb_type)) {
-            if (mb->mb_type & MB_TYPE_P0L0) derive_16x8_part_mv(mb, 0, L0, ctx);
-            if (mb->mb_type & MB_TYPE_P0L1) derive_16x8_part_mv(mb, 0, L1, ctx);
-            if (mb->mb_type & MB_TYPE_P1L0) derive_16x8_part_mv(mb, 1, L0, ctx);
-            if (mb->mb_type & MB_TYPE_P1L1) derive_16x8_part_mv(mb, 1, L1, ctx);
-        } else if (IS_8x16(mb->mb_type)) {
-            if (mb->mb_type & MB_TYPE_P0L0) derive_8x16_part_mv(mb, 0, L0, ctx);
-            if (mb->mb_type & MB_TYPE_P0L1) derive_8x16_part_mv(mb, 0, L1, ctx);
-            if (mb->mb_type & MB_TYPE_P1L0) derive_8x16_part_mv(mb, 1, L0, ctx);
-            if (mb->mb_type & MB_TYPE_P1L1) derive_8x16_part_mv(mb, 1, L1, ctx);
-        } else if (IS_8x8(mb->mb_type)) {
-            derive_8x8_mv(mb, ctx);
+        return;
+    }
+
+    bool chroma = slice->sh->sps->chroma_format_idc != 0;
+    predict_inter_mb(mb, chroma, ctx);
+    if (IS_SKIP(mb->mb_type)) return;
+
+    /* the blocks without coefficients are done already */
+    uint32_t coded = mb->meta->coded_blocks;
+    if (mb->t_8x8_flag) {
+        for (int i = 0; i < 4; i++) {
+            if (coded & CODED_LUMA_8X8(i)) ctx->dsp->transform_8x8(mb, i, ctx);
         }
-
-
-        Picture *pic = mb->p_pic;
-
-        if (IS_DIRECT(mb->mb_type) || IS_SKIP(mb->mb_type)) {
-            mb->u.pb.mb_info = b_mb_type_info[0];
-            bool direct8x8 = slice->sh->sps->direct_8x8_inference_flag;
-            PB_MbInfo directInfo = {SUB_MB_TYPE_DIRECT, 4 - direct8x8*3, 4 + direct8x8*4, 4 + direct8x8*4};
-            for (int i = 0; i < 4; i++ ) {
-                mb->u.pb.sub_mb_info[i] = directInfo;
-            }
-        }
-
-        int w = mb->u.pb.mb_info.mb_part_width;
-        int h = mb->u.pb.mb_info.mb_part_height;
-
-
-
-        if (w == 16 || h == 16) {
-            uint8_t *scratch_buf        = ctx->mc_scratch_buffers[(w * h) / 4 - 1];
-            uint8_t *scratch_buf_chroma = ctx->mc_scratch_buffers[(w * h) / 8 - 1];
-            int16_t *qpel_pass_buf      = ctx->qpel_pass_buffers[w / 4 - 1];
-
-            uint8_t *temp_bi_buf = ctx->mc_temp_bi_buffers[(w * h) / 4 - 1];
-            uint8_t *temp_bi_buf_chroma = ctx->mc_temp_bi_buffers[(w * h) / 8 - 1];
-
-            for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
-                int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
-                int pos2x2 = map_4x4[pos4x4] / 4;
-                bool l0 = ctx->curr_pic->refs[mb->mbAddr].idx[L0][pos2x2] >= 0;
-                bool l1 = ctx->curr_pic->refs[mb->mbAddr].idx[L1][pos2x2] >= 0;
-
-                if (l0 + l1 == 1) {
-                    int list = l0 ? L0 : L1;
-
-                    MotionVector mv = (MotionVector) {
-                        pic->refs[mb->mbAddr].idx[list][blk_8x8_of(pos4x4)],
-                        pic->motion_val[mb->mbAddr][list][pos4x4][0],
-                        pic->motion_val[mb->mbAddr][list][pos4x4][1],
-                    };
-                    derive_pred_weights(mv.ref_idx, mv.ref_idx, l0, l1, ctx);
-
-
-                    DISPATCH_PART_LUMA(inter_pred_single, w, h, mb, pos4x4, mv, list, scratch_buf, qpel_pass_buf, ctx);
-                    if (chroma_at != 0) {
-                        DISPATCH_PART_CHROMA(inter_pred_chroma_single, w / 2, h / 2, mb, pos4x4, mv, list, scratch_buf_chroma, ctx);
-                    }
-                } else if (l0 + l1 == 2) {
-                    MotionVector mvL0 = (MotionVector) {
-                        pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
-                        pic->motion_val[mb->mbAddr][L0][pos4x4][0],
-                        pic->motion_val[mb->mbAddr][L0][pos4x4][1],
-                    };
-                    MotionVector mvL1 = (MotionVector) {
-                        pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(pos4x4)],
-                        pic->motion_val[mb->mbAddr][L1][pos4x4][0],
-                        pic->motion_val[mb->mbAddr][L1][pos4x4][1],
-                    };
-
-                    derive_pred_weights(mvL0.ref_idx, mvL1.ref_idx, true, true, ctx);
-
-                    DISPATCH_PART_LUMA(inter_pred_bi, w, h, mb, pos4x4, mvL0, mvL1, scratch_buf, temp_bi_buf, qpel_pass_buf, ctx);
-                    if (chroma_at != 0) {
-                        DISPATCH_PART_CHROMA(inter_pred_chroma_bi, w / 2, h / 2, mb, pos4x4, mvL0, mvL1, scratch_buf_chroma, temp_bi_buf_chroma, ctx);
-                    }
-                }
-            }
-        } else {
-            for (int part = 0; part < 4; part++) {
-                int subW = mb->u.pb.sub_mb_info[part].mb_part_width;
-                int subH = mb->u.pb.sub_mb_info[part].mb_part_height;
-
-                uint8_t *scratch_buf        = ctx->mc_scratch_buffers[(subW * subH) / 4 - 1];
-                uint8_t *scratch_buf_chroma = ctx->mc_scratch_buffers[(subW * subH) / 8 - 1];
-                int16_t *qpel_pass_buf      = ctx->qpel_pass_buffers[subW / 4 - 1];
-
-                uint8_t *temp_bi_buf = ctx->mc_temp_bi_buffers[(subW * subH) / 4 - 1];
-                uint8_t *temp_bi_buf_chroma = ctx->mc_temp_bi_buffers[(subW * subH) / 8 - 1];
-
-                bool l0 = ctx->curr_pic->refs[mb->mbAddr].idx[L0][part] >= 0;
-                bool l1 = ctx->curr_pic->refs[mb->mbAddr].idx[L1][part] >= 0;
-
-                if (l0 + l1 == 1) {
-                    int list = l0 ? L0 : L1;
-                    for (int subPart = 0; subPart < mb->u.pb.sub_mb_info[part].part_count; subPart++) {
-                        int pos4x4 = map_4x4[part*4] + (subW == 8 && subH == 4) * (subPart * 4) +
-                                                   (subW == 4 && subH == 8) * (subPart) +
-                                                   (subW == 4 && subH == 4) * (subPart + (subPart/2)*2);
-                        MotionVector mv = (MotionVector) {
-                            pic->refs[mb->mbAddr].idx[list][blk_8x8_of(pos4x4)],
-                            pic->motion_val[mb->mbAddr][list][pos4x4][0],
-                            pic->motion_val[mb->mbAddr][list][pos4x4][1],
-                        };
-                        derive_pred_weights(mv.ref_idx, mv.ref_idx, l0, l1, ctx);
-
-                        DISPATCH_PART_LUMA(inter_pred_single, subW, subH, mb, pos4x4, mv, list, scratch_buf, qpel_pass_buf, ctx);
-                        if (chroma_at != 0) {
-                            DISPATCH_PART_CHROMA(inter_pred_chroma_single, subW / 2, subH / 2, mb, pos4x4, mv, list, scratch_buf_chroma, ctx);
-                        }
-                    }
-                } else if (l0 + l1 == 2) {
-                    for (int subPart = 0; subPart < mb->u.pb.sub_mb_info[part].part_count; subPart++) {
-                        int pos4x4 = map_4x4[part*4] + (subW == 8 && subH == 4) * (subPart * 4) +
-                                                   (subW == 4 && subH == 8) * (subPart) +
-                                                   (subW == 4 && subH == 4) * (subPart + (subPart/2)*2);
-                        MotionVector mvL0 = (MotionVector) {
-                            pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
-                            pic->motion_val[mb->mbAddr][L0][pos4x4][0],
-                            pic->motion_val[mb->mbAddr][L0][pos4x4][1],
-                        };
-                        MotionVector mvL1 = (MotionVector) {
-                            pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(pos4x4)],
-                            pic->motion_val[mb->mbAddr][L1][pos4x4][0],
-                            pic->motion_val[mb->mbAddr][L1][pos4x4][1],
-                        };
-                        derive_pred_weights(mvL0.ref_idx, mvL1.ref_idx, true, true, ctx);
-
-                        DISPATCH_PART_LUMA(inter_pred_bi, subW, subH, mb, pos4x4, mvL0, mvL1, scratch_buf, temp_bi_buf, qpel_pass_buf, ctx);
-                        if (chroma_at != 0) {
-                            DISPATCH_PART_CHROMA(inter_pred_chroma_bi, subW / 2, subH / 2, mb, pos4x4, mvL0, mvL1, scratch_buf_chroma, temp_bi_buf_chroma, ctx);
-                        }
-                    }
-                }
-            }
-        }
-
-
-
-
-        if (!IS_SKIP(mb->mb_type)) {
-            if (mb->t_8x8_flag) {
-                for (int i = 0; i < 4; i++) {
-                    if ((mb->residuals.cbp_luma >> i) & 1) {
-                        ctx->dsp->transform_8x8(mb, i, ctx);
-                    }
-                }
-            } else {
-                for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-                    if ((mb->residuals.cbp_luma >> i8x8) & 1) {
-                        for (int i4x4 = 0; i4x4 < 4; i4x4++) {
-                            ctx->dsp->transform_4x4(mb, map_4x4[i8x8*4+i4x4], ctx);
-                        }
-                    }
-                }
-            }
-            if (chroma_at != 0) {
-                ctx->dsp->transform_chroma(mb, ctx);
-            }
+    } else if (mb->residuals.cbp_luma) {
+        for (int blk = 0; blk < 16; blk++) {
+            if (coded & CODED_LUMA(blk)) ctx->dsp->transform_4x4(mb, blk, ctx);
         }
     }
+    if (chroma && mb->residuals.cbp_chroma) ctx->dsp->transform_chroma(mb, ctx);
 }

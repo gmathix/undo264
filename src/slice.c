@@ -630,9 +630,8 @@ void CAFUNC(read_sub_mb_pred,
             const int w = info->mb_part_width  >> 2;
             const int h = info->mb_part_height >> 2;
             for (int sub = 0; sub < info->part_count; sub++) {
-                // two partitions are either side by side or on top of each other
-                int offset = info->part_count == 4 ? (sub & 1) + (sub >> 1) * 4 : sub * (h == 1 ? 4 : 1);
-                CACALL(read_mvd, mb, list, map_4x4[part * 4] + offset, w, h, mb->u.pb.mvd[list][part][sub], ctx);
+                int blk = map_4x4[part * 4] + sub_part_offset(info, sub, 4);
+                CACALL(read_mvd, mb, list, blk, w, h, mb->u.pb.mvd[list][part][sub], ctx);
             }
         }
     }
@@ -954,18 +953,7 @@ void CAFUNC(decode_slice,
                         memset(ctx->total_coeffs[mb->mbAddr], 0, 24);
                     #endif
 
-                    // for P_Skip only
-                    // B_Skip will get this replaced later
-                    mb->u.pb.mb_info.part_count = 1;
-                    mb->u.pb.mb_info.mb_part_height = 16;
-                    mb->u.pb.mb_info.mb_part_width = 16;
-
-
-                    if (IS_P_SLICE(sh->slice_type)) {
-                        decode_p_macroblock(mb, ctx->current_slice, ctx);
-                    } else if (IS_B_SLICE(sh->slice_type)) {
-                        decode_b_macroblock(mb, ctx->current_slice, ctx);
-                    }
+                    decode_pb_macroblock(mb, ctx->current_slice, ctx);
 
                     if (ctx->curr_pic->dump_info) {
                         picture_info_add_macroblock(mb, ctx);
@@ -1000,10 +988,8 @@ void CAFUNC(decode_slice,
             if (!IS_PCM(mb->mb_type)) {
                 if (IS_I_SLICE(sh->slice_type)) {
                     decode_i_macroblock(mb, ctx->current_slice, ctx);
-                } else if (IS_P_SLICE(sh->slice_type)) {
-                    decode_p_macroblock(mb, ctx->current_slice, ctx);
-                } else if (IS_B_SLICE(sh->slice_type)) {
-                    decode_b_macroblock(mb, ctx->current_slice, ctx);
+                } else {
+                    decode_pb_macroblock(mb, ctx->current_slice, ctx);
                 }
             }
 

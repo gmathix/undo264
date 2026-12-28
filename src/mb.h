@@ -47,6 +47,12 @@ static always_inline int blk_8x8_of(int blk4x4) {
     return (blk4x4 >> 3) << 1 | (blk4x4 >> 1 & 1);
 }
 
+/* where a sub-partition of a 8x8 partition starts, in 4x4 blocks: they are side by side, on top of each other, or both */
+static always_inline int sub_part_offset(const PB_MbInfo *info, int sub, int stride) {
+    if (info->part_count == 4) return (sub & 1) + (sub >> 1) * stride;
+    return sub * (info->mb_part_height == 4 ? stride : 1);
+}
+
 
 extern const int16_t blk_4x4_mb_neighbors        [16][4];
 extern const int8_t  blk_4x4_neighbor_idx        [16][4];
@@ -111,7 +117,6 @@ typedef struct MacroblockMetadata {
     uint8_t  intra_modes_right[4];  // modes of the 4x4 blocks that the next macroblocks see: right column, from the top,
     uint8_t  intra_modes_bottom[4]; // and bottom row, from the left. DC_PRED if the macroblock is not I4x4 or I8x8
 } MacroblockMetadata ;
-_Static_assert(sizeof(MacroblockMetadata) <= 32, "metadata of a macroblock");
 
 /* neighbour that is not available: what the syntax elements infer from it. mb_type is 0, that no IS_xxx() is true for */
 extern const MacroblockMetadata unavailable_mb;
@@ -323,7 +328,6 @@ static always_inline void reset_motion_info(int mbAddr, const Undo264Context *ct
 
 
 void decode_i_macroblock(Macroblock *mb, struct Slice *slice, Undo264Context *ctx);
-void decode_p_macroblock(Macroblock *mb, struct Slice *slice, Undo264Context *ctx);
-void decode_b_macroblock(Macroblock *mb, struct Slice *slice, Undo264Context *ctx);
+void decode_pb_macroblock(Macroblock *mb, struct Slice *slice, Undo264Context *ctx);
 
 #endif //H264_MB_H

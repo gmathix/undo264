@@ -790,6 +790,14 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
     }
 }
 
+/* DistScaleFactor (8.4.1.2.3). pic0 and pic1 must not have the same POC */
+static int dist_scale_factor(const Picture *curr, const Picture *pic0, const Picture *pic1) {
+    int td = _clip3(-128, 127, pic1->poc - pic0->poc);
+    int tb = _clip3(-128, 127, curr->poc - pic0->poc);
+    int tx = (16384 + _abs(td / 2)) / td;
+    return _clip3(-1024, 1023, (tb * tx + 32) >> 6);
+}
+
 /* the lists of a P or B slice are final: keeps what the macroblocks need of them */
 void setup_slice_refs(Undo264Context *ctx, const SliceHeader *sh) {
     DPB *dpb = ctx->dpb;
@@ -806,7 +814,13 @@ void setup_slice_refs(Undo264Context *ctx, const SliceHeader *sh) {
         for (int i = 0; i <= (int)sh->num_ref_idx_l0_active_minus1; i++) {
             ctx->slice_refs.l0_idx[ctx->slice_refs.id[L0][1+i]] = (int8_t)i;
         }
-        ctx->slice_refs.l0_idx[0] = 0; // the colocated block refers to nothing
+        ctx->slice_refs.l0_idx[0] = 0; // the colocated block refers to nothing (gap in frame_num, lost picture)
+
+        for (unsigned i = 0; i <= sh->num_ref_idx_l0_active_minus1; i++) {
+            const Picture *pic0 = dpb->refs[L0][1+i], *pic1 = dpb->refs[L1][1+0];
+            bool scaled = pic0 && pic1 && !pic_is_long_term_in(pic0, ctx->curr_pic->view_idx) && pic0->poc != pic1->poc;
+            ctx->slice_refs.temporal_scale[i] = scaled ? dist_scale_factor(ctx->curr_pic, pic0, pic1) : 256;
+        }
     }
 }
 
