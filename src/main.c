@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <time.h>
 
 #include "undo264.h"
 
@@ -25,13 +26,32 @@ typedef struct Options {
     bool no_output;
 } Options ;
 
+/* times are in seconds */
+typedef struct Stats {
+    double start;        // when the program started, on the clock of now()
+    double decode_time;  // spent in undo264_decode_nal(): without reading the input and writing the outputs
+    long   frames, pictures;
+    int    width, height;  // of the last picture
+
+    long   slices;
+    double slice_time, slice_min, slice_max;
+} Stats ;
+
 typedef struct Outputs {
     const Options *opt;
+    Stats *stats;
     FILE *views[UNDO264_MAX_VIEWS]; // opened when the first picture of the view comes out
     FILE *info;
     bool failed;
 } Outputs ;
 
+
+
+static double now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
 
 
 static void print_usage(FILE *out) {
@@ -44,6 +64,7 @@ static void print_usage(FILE *out) {
         "   -v, --verbosity <n>   what is logged to stderr. 0: only the error that stops the decoder (default),\n"
         "                         1: warnings, parameter sets, slices and pictures,\n"
         "                         2: also headers, reference lists, and DPB, output and MVC operations\n"
+        "                         The decoding statistics are printed to stderr at the end, whatever it is\n"
         "   --dump-info <file>    dump how the stream is coded to <file>, in JSON\n"
         "   --all-views           MVC: decode all the views. The base view goes to the output file,\n"
         "                         the others to files next to it (out.yuv -> out_view1.yuv, ...).\n"
@@ -208,9 +229,13 @@ static void write_picture(Outputs *out, const Undo264Picture *pic) {
 static void write_frames(Outputs *out, Undo264Decoder *dec) {
     Undo264FrameInfo info;
     while (undo264_get_next_frame_info(dec, &info) == UNDO264_OK) {
+        out->stats->frames++;
         for (int v = 0; v < info.num_views; v++) {
             Undo264Picture pic;
             if (undo264_get_frame(dec, &pic) != UNDO264_OK) return;
+            out->stats->pictures++;
+            out->stats->width  = pic.width_y;
+            out->stats->height = pic.height_y;
             write_picture(out, &pic);
 
             /* the file only has the base view */
@@ -219,6 +244,48 @@ static void write_frames(Outputs *out, Undo264Decoder *dec) {
         }
     }
 }
+
+/* undo264_decode_nal(), timed */
+static int decode_nal(Undo264Decoder *dec, const uint8_t *nal, const uint8_t *end, const uint8_t **next, bool all_views,
+                      Stats *st) {
+    /* coded slices of the views that are decoded: non-IDR, IDR, and those of the other views in MVC (table 7-1) */
+    int  type     = nal < end ? nal[0] & 0x1f : 0;
+    bool is_slice = type == 1 || type == 5 || (type == 20 && all_views);
+
+    double start = now();
+    int    ret   = undo264_decode_nal(dec, nal, end, next);
+    double time  = now() - start;
+
+    st->decode_time += time;
+    if (is_slice && ret == UNDO264_OK) {
+        if (st->slices == 0 || time < st->slice_min) st->slice_min = time;
+        if (time > st->slice_max) st->slice_max = time;
+        st->slice_time += time;
+        st->slices++;
+    }
+    return ret;
+}
+
+/* to stderr: the output file can be /dev/stdout */
+static void print_stats(const Stats *st) {
+    double total = now() - st->start;
+
+    fprintf(stderr, "%ld frames", st->frames);
+    if (st->pictures != st->frames) fprintf(stderr, " (%ld pictures)", st->pictures);
+    if (st->frames > 0)             fprintf(stderr, ", %dx%d", st->width, st->height);
+    fprintf(stderr, ", %ld slices\n", st->slices);
+
+    if (st->frames > 0 && st->decode_time > 0) {
+        fprintf(stderr, "decoding:  %.3f s, %.1f fps, %.3f ms per frame\n",
+            st->decode_time, st->frames / st->decode_time, st->decode_time * 1e3 / st->frames);
+    }
+    if (st->slices > 0) {
+        fprintf(stderr, "per slice: %.3f ms on average, min %.3f, max %.3f\n",
+            st->slice_time * 1e3 / st->slices, st->slice_min * 1e3, st->slice_max * 1e3);
+    }
+    fprintf(stderr, "total:     %.3f s, with the reading and writing of the files\n", total);
+}
+
 
 static bool close_output(FILE *f) {
     if (!f) return true;
@@ -230,6 +297,7 @@ static bool close_output(FILE *f) {
 
 
 int main(int argc, char *argv[]) {
+    Stats stats = { .start = now() };
     Options opt;
     Undo264Settings settings;
     undo264_default_settings(&settings);
@@ -246,7 +314,7 @@ int main(int argc, char *argv[]) {
         return UNDO264_ERR_NOMEM;
     }
 
-    Outputs out = { .opt = &opt };
+    Outputs out = { .opt = &opt, .stats = &stats };
 
     /* the output file is there even if no picture comes out */
     if (!opt.no_output && !(out.views[0] = open_view(opt.out_path, 0))) out.failed = true;
@@ -265,13 +333,14 @@ int main(int argc, char *argv[]) {
     const uint8_t *nal = undo264_find_start_code(buf, end);
 
     while (!out.failed && (ret == UNDO264_OK || ret == UNDO264_AGAIN)) {
-        ret = undo264_decode_nal(dec, nal, end, &nal);
+        ret = decode_nal(dec, nal, end, &nal, settings.all_views, &stats);
         write_frames(&out, dec);
     }
 
     /* the end of the stream, or an error: the pictures that were decoded before it are still good */
+    char error[512] = "";
     if (ret != UNDO264_END && !out.failed) {
-        fprintf(stderr, "undo264: %s\n", undo264_error_message(dec));
+        snprintf(error, sizeof(error), "undo264: %s\n", undo264_error_message(dec)); // printed last, to be seen
     }
     undo264_flush(dec);
     write_frames(&out, dec);
@@ -280,6 +349,9 @@ int main(int argc, char *argv[]) {
         if (!close_output(out.views[i])) out.failed = true;
     }
     if (!close_output(out.info)) out.failed = true;
+
+    print_stats(&stats);
+    fputs(error, stderr);
 
     undo264_free(&dec);
     free(buf);
