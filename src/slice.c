@@ -797,19 +797,17 @@ void CAFUNC(read_macroblock,
             bitreader_skip_bits(br, 1);
         }
 
-        int widthY = mb->p_pic->widthY;
-        int widthC = mb->p_pic->widthC;
-        int posY = mb->mb_y*16*widthY+ mb->mb_x*16;
-        int posC = mb->mb_y*mb->mb_height_c*widthC + mb->mb_x*mb->mb_width_c;
-
+        Picture *pic = mb->p_pic;
         for (int i = 0; i < 256; i++) {
-            mb->p_pic->luma[posY + (i/16)*widthY + i%16] = read_u(br, 8);
+            pic->luma[(mb->mb_y*16 + i/16) * pic->widthY + mb->mb_x*16 + i%16] = read_u(br, 8);
         }
-        for (int i = 0; i < mb->mb_width_c * mb->mb_height_c; i++) {
-            mb->p_pic->cb[posC + (i/mb->mb_height_c)*widthC + i%mb->mb_width_c] = read_u(br, 8);
-        }
-        for (int i = 0; i < mb->mb_width_c * mb->mb_height_c; i++) {
-            mb->p_pic->cr[posC + (i/mb->mb_height_c)*widthC + i%mb->mb_width_c] = read_u(br, 8);
+        if (sps->chroma_format_idc != 0) {
+            for (int c = 0; c < 2; c++) {
+                uint8_t *plane = c == 0 ? pic->cb : pic->cr;
+                for (int i = 0; i < 64; i++) {
+                    plane[(mb->mb_y*8 + i/8) * pic->widthC + mb->mb_x*8 + i%8] = read_u(br, 8);
+                }
+            }
         }
 
         mb->QPY = mb->mbAddr == (int)sh->first_mb
