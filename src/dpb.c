@@ -78,11 +78,6 @@ static int sortToRefList(DPB *dpb, bool descending, int list, int *idx,
         }
         if ((descending && best > INT32_MIN) || (!descending && best < INT32_MAX)) {
             Picture *pic = dpb->slots[bestIdx];
-            if (!pic->in_list[list]) {
-                pic->lowest_list_index[list] = *idx;
-                pic->in_list[list] = true;
-            }
-
             dpb->refs[list][1+(*idx)++] = pic;
 
             nbAdded++;
@@ -224,13 +219,6 @@ static void decode_pic_nums(DPB *dpb, int frame_num) {
 /** ==================== INTERNAL PICTURE SLOTS MANAGEMENT ==================== **/
 
 static void dpb_empty_ref_lists(DPB *dpb) {
-    for (int i = 0; i < dpb->slots_size; i++) {
-        Picture *pic = dpb->slots[i];
-        if (pic) {
-            pic->in_list[L0] = pic->in_list[L1] = false;
-            pic->lowest_list_index[L0] = pic->lowest_list_index[L1] = -1;
-        }
-    }
     for (int i = 0; i < dpb->lists_size; i++) {
         dpb->refs[L0][i] = NULL;
         dpb->refs[L1][i] = NULL;
@@ -510,11 +498,6 @@ static void append_inter_view_refs(DPB *dpb, int list, int *num_entries) {
     for (int j = 0; j < dpb->num_iv_refs[list] && *num_entries < MAX_NUM_REF_PICTURES; j++) {
         Picture *pic = dpb->iv_refs[list][j];
         if (!pic) continue;  // a reference that is not there is skipped, it takes no position in the list
-        /* the picture belongs to another DPB, whose list state is only reset by its own slices */
-        if (!pic->in_list[list]) {
-            pic->lowest_list_index[list] = *num_entries;
-            pic->in_list[list] = true;
-        }
         dpb->refs[list][1 + (*num_entries)++] = pic;
     }
 }
@@ -528,16 +511,6 @@ void init_ref_pic_lists(DPB *dpb, SliceHeader *sh) {
 
     /* an IDR view component of a non-base view has no temporal reference: it is only predicted from other views */
     bool no_temporal_refs = sh->idr_pic_flag && dpb->view_idx > 0;
-
-    /* the pictures of other views that this slice can reference may carry list state from slices of their own view */
-    for (int l = 0; l < 2; l++) {
-        for (int j = 0; j < dpb->num_iv_refs[l]; j++) {
-            Picture *iv = dpb->iv_refs[l][j];
-            if (!iv) continue;
-            iv->in_list[0] = iv->in_list[1] = false;
-            iv->lowest_list_index[0] = iv->lowest_list_index[1] = -1;
-        }
-    }
 
     if (no_temporal_refs) {
         /* nothing */
@@ -814,6 +787,26 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
 
     if (LOG_ENABLED(ctx, UNDO264_LOG_DEBUG) && !IS_I_SLICE(type) && !IS_SI_SLICE(type)) {
         log_ref_lists(slice->sh, ctx->dpb);
+    }
+}
+
+/* the lists of a P or B slice are final: keeps what the macroblocks need of them */
+void setup_slice_refs(Undo264Context *ctx, const SliceHeader *sh) {
+    DPB *dpb = ctx->dpb;
+    for (int list = 0; list < 2; list++) {
+        ctx->slice_refs.id[list][0] = 0;
+        for (int i = 1; i < 1+MAX_NUM_REF_PICTURES+1; i++) {
+            Picture *pic = dpb->refs[list][i];
+            ctx->slice_refs.id[list][i] = pic ? pic->dpb_pic_id : 0;
+        }
+    }
+
+    if (IS_B_SLICE(sh->slice_type) && !sh->direct_spatial_mv_pred_flag) {
+        memset(ctx->slice_refs.l0_idx, -1, sizeof(ctx->slice_refs.l0_idx));
+        for (int i = 0; i <= (int)sh->num_ref_idx_l0_active_minus1; i++) {
+            ctx->slice_refs.l0_idx[ctx->slice_refs.id[L0][1+i]] = (int8_t)i;
+        }
+        ctx->slice_refs.l0_idx[0] = 0; // the colocated block refers to nothing
     }
 }
 

@@ -69,11 +69,9 @@ Picture *picture_alloc(SPS *sps, Undo264Context *ctx) {
     p->cr          = calloc_check(p->widthY/2 * (p->heightY/2), 1, ctx);
 
     p->mb_types     = calloc_check(p->num_mbs, sizeof( int ), ctx);
-    p->pred_flags   = calloc_check(p->num_mbs, sizeof( bool [2][4] ), ctx);
 
     p->motion_val   = calloc_check(p->num_mbs, sizeof(int16_t  [2][16][2]), ctx);
-    p->ref_idx      = calloc_check(p->num_mbs, sizeof(int8_t   [2][16]), ctx);
-    p->ref_pics     = calloc_check(p->num_mbs, sizeof(Picture* [2][16]), ctx);
+    p->refs         = calloc_check(p->num_mbs, sizeof(MbRefs), ctx);
 
     p->sh = calloc_check(1, sizeof(SliceHeader), ctx);
 
@@ -113,8 +111,6 @@ void picture_reset(Picture *p) {
     p->view_id = 0;
     p->anchor_pic_flag = false;
     p->inter_view_flag = false;
-    memset(p->in_list, false, 2);
-    memset(p->lowest_list_index, 0, 2 * sizeof(int));
     p->au_idx = 0;
     p->au_num_views = 0;
 
@@ -137,10 +133,8 @@ void picture_free(Picture *p) {
     free(p->cr);
 
     free(p->mb_types);
-    free(p->pred_flags);
     free(p->motion_val);
-    free(p->ref_idx);
-    free(p->ref_pics);
+    free(p->refs);
 
     free(p->sh);
 

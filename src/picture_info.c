@@ -367,11 +367,10 @@ void picture_info_add_macroblock(const Macroblock *mb, Undo264Context *ctx) {
     if (IS_INTER(type)) {
         for (int list = 0; list < 2; list++) {
             for (int blk = 0; blk < 4; blk++) {
-                if (!pic->pred_flags[addr][list][blk]) continue;
+                int ref_idx = pic->refs[addr].idx[list][blk];
+                if (ref_idx < 0) continue;
                 info->pred_lists[addr][blk] |= 1 << list;
-
-                int ref_idx = pic->ref_idx[addr][list][map_4x4[blk * 4]];
-                if (ref_idx >= 0 && ref_idx < UNDO264_MAX_REFS) info->ref_idx[addr][list][blk] = (int8_t)ref_idx;
+                if (ref_idx < UNDO264_MAX_REFS) info->ref_idx[addr][list][blk] = (int8_t)ref_idx;
             }
         }
     }

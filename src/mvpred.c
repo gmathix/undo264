@@ -14,9 +14,15 @@
 
 static always_inline flatten MotionVector get_mv(int mbAddr, int idx, int list, Picture *pic) {
     return (MotionVector) {
-        pic->ref_idx[mbAddr][list][idx],
+        pic->refs[mbAddr].idx[list][blk_8x8_of(idx)],
         pic->motion_val[mbAddr][list][idx][0], pic->motion_val[mbAddr][list][idx][1]
     };
+}
+
+static always_inline void set_ref(Macroblock *mb, int list, int blkIdx, int ref_idx, const Undo264Context *ctx) {
+    MbRefs *refs = &ctx->curr_pic->refs[mb->mbAddr];
+    refs->idx[list][blk_8x8_of(blkIdx)] = ref_idx;
+    refs->id [list][blk_8x8_of(blkIdx)] = ctx->slice_refs.id[list][1+ref_idx];
 }
 
 static always_inline MotionVector get_median_mv(Macroblock *mb, int refIdx, int idx_for_abd, int idx_for_c, int list, const Undo264Context *ctx) {
@@ -98,11 +104,8 @@ static void derive_p_skip_mv(Macroblock *mb, const Undo264Context *ctx) {
     for (int i = 0; i < 16; i++) {
         ctx->curr_pic->motion_val[mb->mbAddr][L0][i][0] = mv.x;
         ctx->curr_pic->motion_val[mb->mbAddr][L0][i][1] = mv.y;
-        ctx->curr_pic->ref_idx[mb->mbAddr][L0][i] = mv.ref_idx;
-        ctx->curr_pic->ref_pics[mb->mbAddr][L0][i] = ctx->dpb->refs[L0][1+mv.ref_idx];
+        set_ref(mb, L0, i, mv.ref_idx, ctx);
     }
-    memset(&ctx->curr_pic->pred_flags[mb->mbAddr][L0][0], true, 4 * sizeof(bool));
-    memset(&ctx->curr_pic->pred_flags[mb->mbAddr][L1][0], false, 4 * sizeof(bool));
 }
 
 static void derive_16x16_mv(Macroblock *mb, int list, const Undo264Context *ctx) {
@@ -112,10 +115,8 @@ static void derive_16x16_mv(Macroblock *mb, int list, const Undo264Context *ctx)
     for (int i = 0; i < 16; i++) {
         ctx->curr_pic->motion_val[mb->mbAddr][list][i][0] = mv.x;
         ctx->curr_pic->motion_val[mb->mbAddr][list][i][1] = mv.y;
-        ctx->curr_pic->ref_idx[mb->mbAddr][list][i] = mv.ref_idx;
-        ctx->curr_pic->ref_pics[mb->mbAddr][list][i] = ctx->dpb->refs[list][1+mv.ref_idx];
+        set_ref(mb, list, i, mv.ref_idx, ctx);
     }
-    memset(&ctx->curr_pic->pred_flags[mb->mbAddr][list][0], true, 4 * sizeof(bool));
 }
 
 static void derive_16x8_part_mv(Macroblock *mb, int partIdx, int list, const Undo264Context *ctx) {
@@ -128,7 +129,7 @@ static void derive_16x8_part_mv(Macroblock *mb, int partIdx, int list, const Und
     Neighbors n2 = derive_neighbors_4x4(mb, 8, ctx); // left neighbor of second partition
 
     if (partIdx == 0) {
-        if (n1.b.av && curr_pic->ref_idx[mb->mbAddr + n1.b.mb_off][list][n1.b.idx] == mv1.ref_idx) {
+        if (n1.b.av && curr_pic->refs[mb->mbAddr + n1.b.mb_off].idx[list][blk_8x8_of(n1.b.idx)] == mv1.ref_idx) {
             mv1 = get_mv(mb->mbAddr + n1.b.mb_off, n1.b.idx, list, curr_pic);
         } else {
             mv1 = get_median_mv(mb, mv1.ref_idx, 0, 3, list, ctx);
@@ -139,14 +140,11 @@ static void derive_16x8_part_mv(Macroblock *mb, int partIdx, int list, const Und
         for (int i = 0; i < 8; i++) {
             ctx->curr_pic->motion_val[mb->mbAddr][list][i][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][i][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][i] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][i] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, i, mv.ref_idx, ctx);
         }
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][0] = true;
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][1] = true;
     }
     else {
-        if (n2.a.av && curr_pic->ref_idx[mb->mbAddr + n2.a.mb_off][list][n2.a.idx] == mv2.ref_idx) {
+        if (n2.a.av && curr_pic->refs[mb->mbAddr + n2.a.mb_off].idx[list][blk_8x8_of(n2.a.idx)] == mv2.ref_idx) {
             mv2 = get_mv(mb->mbAddr + n2.a.mb_off, n2.a.idx, list, curr_pic);
         } else {
             mv2 = get_median_mv(mb, mv2.ref_idx, 8, 11, list, ctx);
@@ -157,11 +155,8 @@ static void derive_16x8_part_mv(Macroblock *mb, int partIdx, int list, const Und
         for (int i = 8; i < 16; i++) {
             ctx->curr_pic->motion_val[mb->mbAddr][list][i][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][i][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][i] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][i] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, i, mv.ref_idx, ctx);
         }
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][2] = true;
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][3] = true;
     }
 }
 
@@ -183,7 +178,7 @@ static void derive_8x16_part_mv(Macroblock *mb, int partIdx, int list, const Und
 
 
     if (partIdx == 0) {
-        if (a.av && curr_pic->ref_idx[mb->mbAddr + a.mb_off][list][a.idx] == mv1.ref_idx) {
+        if (a.av && curr_pic->refs[mb->mbAddr + a.mb_off].idx[list][blk_8x8_of(a.idx)] == mv1.ref_idx) {
             mv1 = get_mv(mb->mbAddr + a.mb_off, a.idx, list, curr_pic);
         } else {
             mv1 = get_median_mv(mb, mv1.ref_idx, 0, 1, list, ctx);
@@ -195,14 +190,11 @@ static void derive_8x16_part_mv(Macroblock *mb, int partIdx, int list, const Und
             int pos = ((i>>1)<<2) + (i&1);
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][pos] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][pos] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, pos, mv.ref_idx, ctx);
         }
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][0] = true;
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][2] = true;
     }
     else {
-        if (c.av && curr_pic->ref_idx[mb->mbAddr + c.mb_off][list][c.idx] == mv2.ref_idx) {
+        if (c.av && curr_pic->refs[mb->mbAddr + c.mb_off].idx[list][blk_8x8_of(c.idx)] == mv2.ref_idx) {
             mv2 = get_mv(mb->mbAddr + c.mb_off, c.idx, list, curr_pic);
         } else {
             mv2 = get_median_mv(mb, mv2.ref_idx, 2, 3, list, ctx);
@@ -214,11 +206,8 @@ static void derive_8x16_part_mv(Macroblock *mb, int partIdx, int list, const Und
             int pos = ((i>>1)<<2) + 2 + (i&1);
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][pos] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][pos] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, pos, mv.ref_idx, ctx);
         }
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][1] = true;
-        ctx->curr_pic->pred_flags[mb->mbAddr][list][3] = true;
     }
 }
 
@@ -235,8 +224,7 @@ static always_inline void derive_sub_8x8_mv(Macroblock *mb, int partIdx, int lis
             int pos = part_4x4_idx + i*4 + j;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][pos] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][pos] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, pos, mv.ref_idx, ctx);
         }
     }
 }
@@ -252,8 +240,7 @@ static always_inline void derive_sub_8x4_mv(Macroblock *mb, int partIdx, int lis
             int pos = sub_part_idx + i;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][pos] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][pos] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, pos, mv.ref_idx, ctx);
         }
     }
 }
@@ -269,8 +256,7 @@ static always_inline void derive_sub_4x8_mv(Macroblock *mb, int partIdx, int lis
             int pos = sub_part_idx + i*4;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][0] = mv.x;
             ctx->curr_pic->motion_val[mb->mbAddr][list][pos][1] = mv.y;
-            ctx->curr_pic->ref_idx[mb->mbAddr][list][pos] = mv.ref_idx;
-            ctx->curr_pic->ref_pics[mb->mbAddr][list][pos] = ctx->dpb->refs[list][1+mv.ref_idx];
+            set_ref(mb, list, pos, mv.ref_idx, ctx);
         }
     }
 }
@@ -285,8 +271,7 @@ static always_inline void derive_sub_4x4_mv(Macroblock *mb, int partIdx, int lis
 
         ctx->curr_pic->motion_val[mb->mbAddr][list][sub_part_idx][0] = mv.x;
         ctx->curr_pic->motion_val[mb->mbAddr][list][sub_part_idx][1] = mv.y;
-        ctx->curr_pic->ref_idx[mb->mbAddr][list][sub_part_idx] = mv.ref_idx;
-        ctx->curr_pic->ref_pics[mb->mbAddr][list][sub_part_idx] = ctx->dpb->refs[list][1+mv.ref_idx];
+        set_ref(mb, list, sub_part_idx, mv.ref_idx, ctx);
     }
 }
 
@@ -297,7 +282,7 @@ static always_inline void derive_sub_4x4_mv(Macroblock *mb, int partIdx, int lis
  * so this greatly simplifies the colocated motion vector derivation as the colocated picture has identical
  * geometry.
  */
-static always_inline MotionVector get_colocated_mv(Macroblock *mb, int partIdx, int subPartIdx, int *list, Picture **ref, const Undo264Context *ctx) {
+static always_inline MotionVector get_colocated_mv(Macroblock *mb, int partIdx, int subPartIdx, int *ref_id, const Undo264Context *ctx) {
     Picture *refPic  = dpb_get_ref(ctx, L1, 0);
 
     int luma4x4Idx = ctx->curr_pic->sh->sps->direct_8x8_inference_flag
@@ -310,18 +295,15 @@ static always_inline MotionVector get_colocated_mv(Macroblock *mb, int partIdx, 
     int mbAddrCol = mb->mbAddr;
     int partIdxCol = partIdx;
     if (!IS_INTRA(refPic->mb_types[mbAddrCol])) {
-        if (refPic->pred_flags[mbAddrCol][L0][partIdxCol]) {
-            *list = L0;
-            *ref = refPic->ref_pics[mbAddrCol][L0][blkIdx];
+        if (refPic->refs[mbAddrCol].idx[L0][partIdxCol] >= 0) {
+            *ref_id = refPic->refs[mbAddrCol].id[L0][partIdxCol];
             return get_mv(mbAddrCol, blkIdx, L0, refPic);
         } else {
-            *list = L1;
-            *ref = refPic->ref_pics[mbAddrCol][L1][blkIdx];
+            *ref_id = refPic->refs[mbAddrCol].id[L1][partIdxCol];
             return get_mv(mbAddrCol, blkIdx, L1, refPic);
         }
     } else {
-        *list = L0;
-        *ref = &EMPTY_PICTURE;
+        *ref_id = 0;
         return (MotionVector) {-1, 0, 0};
     }
 }
@@ -349,26 +331,26 @@ static always_inline void derive_spatial_direct_mv(Macroblock *mb, int partIdx, 
     MotionVector mvL1C = {-1, 0, 0};
 
     if (a.av && !IS_INTRA(currPic->mb_types[mb->mbAddr + a.mb_off])) {
-        if (currPic->pred_flags[mb->mbAddr+a.mb_off][L0][map_4x4[a.idx] / 4] == 1) {
+        if (currPic->refs[mb->mbAddr+a.mb_off].idx[L0][blk_8x8_of(a.idx)] >= 0) {
             mvL0A = get_mv(mb->mbAddr + a.mb_off, a.idx, L0, currPic);
         }
-        if (currPic->pred_flags[mb->mbAddr+a.mb_off][L1][map_4x4[a.idx] / 4] == 1) {
+        if (currPic->refs[mb->mbAddr+a.mb_off].idx[L1][blk_8x8_of(a.idx)] >= 0) {
             mvL1A = get_mv(mb->mbAddr + a.mb_off, a.idx, L1, currPic);
         }
     }
     if (b.av && !IS_INTRA(currPic->mb_types[mb->mbAddr + b.mb_off])) {
-        if (currPic->pred_flags[mb->mbAddr+b.mb_off][L0][map_4x4[b.idx] / 4] == 1) {
+        if (currPic->refs[mb->mbAddr+b.mb_off].idx[L0][blk_8x8_of(b.idx)] >= 0) {
             mvL0B = get_mv(mb->mbAddr + b.mb_off, b.idx, L0, currPic);
         }
-        if (currPic->pred_flags[mb->mbAddr+b.mb_off][L1][map_4x4[b.idx] / 4] == 1) {
+        if (currPic->refs[mb->mbAddr+b.mb_off].idx[L1][blk_8x8_of(b.idx)] >= 0) {
             mvL1B = get_mv(mb->mbAddr + b.mb_off, b.idx, L1, currPic);
         }
     }
     if (c.av && !IS_INTRA(currPic->mb_types[mb->mbAddr + c.mb_off])) {
-        if (currPic->pred_flags[mb->mbAddr+c.mb_off][L0][map_4x4[c.idx] / 4] == 1) {
+        if (currPic->refs[mb->mbAddr+c.mb_off].idx[L0][blk_8x8_of(c.idx)] >= 0) {
             mvL0C = get_mv(mb->mbAddr + c.mb_off, c.idx, L0, currPic);
         }
-        if (currPic->pred_flags[mb->mbAddr+c.mb_off][L1][map_4x4[c.idx] / 4] == 1) {
+        if (currPic->refs[mb->mbAddr+c.mb_off].idx[L1][blk_8x8_of(c.idx)] >= 0) {
             mvL1C = get_mv(mb->mbAddr + c.mb_off, c.idx, L1, currPic);
         }
     }
@@ -385,9 +367,8 @@ static always_inline void derive_spatial_direct_mv(Macroblock *mb, int partIdx, 
     }
 
     for (int subPart = 0; subPart < 4; subPart++) {
-        int list;
-        Picture *ref;
-        MotionVector mvCol = get_colocated_mv(mb, partIdx, subPart, &list, &ref, ctx);
+        int ref_id;
+        MotionVector mvCol = get_colocated_mv(mb, partIdx, subPart, &ref_id, ctx);
         mvL0 = (MotionVector) {0, 0, 0};
         mvL1 = (MotionVector) {0, 0, 0};
 
@@ -409,24 +390,15 @@ static always_inline void derive_spatial_direct_mv(Macroblock *mb, int partIdx, 
         mvL0.ref_idx = (int8_t) refIdxL0;
         mvL1.ref_idx = (int8_t) refIdxL1;
 
-        bool predFlagL0 = refIdxL0 >= 0;
-        bool predFlagL1 = refIdxL1 >= 0;
-
-
-        currPic->pred_flags[mb->mbAddr][L0][partIdx] = predFlagL0;
-        currPic->pred_flags[mb->mbAddr][L1][partIdx] = predFlagL1;
         int pos = map_4x4[partIdx * 4 + subPart];
 
         ctx->curr_pic->motion_val[mb->mbAddr][L0][pos][0] = mvL0.x;
         ctx->curr_pic->motion_val[mb->mbAddr][L0][pos][1] = mvL0.y;
         ctx->curr_pic->motion_val[mb->mbAddr][L1][pos][0] = mvL1.x;
         ctx->curr_pic->motion_val[mb->mbAddr][L1][pos][1] = mvL1.y;
-        ctx->curr_pic->ref_idx[mb->mbAddr][L0][pos] = mvL0.ref_idx;
-        ctx->curr_pic->ref_idx[mb->mbAddr][L1][pos] = mvL1.ref_idx;
-        ctx->curr_pic->ref_pics[mb->mbAddr][L0][pos] = ctx->dpb->refs[L0][1+mvL0.ref_idx];
-        ctx->curr_pic->ref_pics[mb->mbAddr][L1][pos] = ctx->dpb->refs[L1][1+mvL1.ref_idx];
+        set_ref(mb, L0, pos, mvL0.ref_idx, ctx);
+        set_ref(mb, L1, pos, mvL1.ref_idx, ctx);
     }
-
 }
 
 static always_inline void derive_temporal_direct_mv(Macroblock *mb, int partIdx, const Undo264Context *ctx) {
@@ -437,13 +409,12 @@ static always_inline void derive_temporal_direct_mv(Macroblock *mb, int partIdx,
 
     /// FIXME when direct_8x8_inference_flag is 1, there is actually just one MV per 8x8 partition so the subpart loop would be useless
     for (int subPart = 0; subPart < 4; subPart++) {
-        int list;
-        Picture *ref;
-        MotionVector mvCol = get_colocated_mv(mb, partIdx, subPart, &list, &ref, ctx);
+        int ref_id;
+        MotionVector mvCol = get_colocated_mv(mb, partIdx, subPart, &ref_id, ctx);
 
         /* the picture that the colocated block refers to may not be in the list of this slice if pictures were lost, and a
          * colocated picture that fills a gap in frame_num refers to nothing */
-        int8_t refIdxL0 = mvCol.ref_idx < 0 || !ref ? 0 : ref->lowest_list_index[L0];
+        int8_t refIdxL0 = mvCol.ref_idx < 0 ? 0 : ctx->slice_refs.l0_idx[ref_id];
         int8_t refIdxL1 = 0;
 
         Picture *pic0 = dpb_get_ref(ctx, L0, refIdxL0);
@@ -470,14 +441,9 @@ static always_inline void derive_temporal_direct_mv(Macroblock *mb, int partIdx,
         ctx->curr_pic->motion_val[mb->mbAddr][L0][pos][1] = mvL0.y;
         ctx->curr_pic->motion_val[mb->mbAddr][L1][pos][0] = mvL1.x;
         ctx->curr_pic->motion_val[mb->mbAddr][L1][pos][1] = mvL1.y;
-        ctx->curr_pic->ref_idx[mb->mbAddr][L0][pos] = mvL0.ref_idx;
-        ctx->curr_pic->ref_idx[mb->mbAddr][L1][pos] = mvL1.ref_idx;
-        ctx->curr_pic->ref_pics[mb->mbAddr][L0][pos] = ctx->dpb->refs[L0][1+mvL0.ref_idx];
-        ctx->curr_pic->ref_pics[mb->mbAddr][L1][pos] = ctx->dpb->refs[L1][1+mvL1.ref_idx];
+        set_ref(mb, L0, pos, mvL0.ref_idx, ctx);
+        set_ref(mb, L1, pos, mvL1.ref_idx, ctx);
     }
-
-    currPic->pred_flags[mb->mbAddr][L0][partIdx] = 1;
-    currPic->pred_flags[mb->mbAddr][L1][partIdx] = 1;
 }
 
 static always_inline void derive_direct_mv(Macroblock *mb, int partIdx, const Undo264Context *ctx) {
@@ -494,11 +460,8 @@ static void derive_8x8_mv(Macroblock *mb, const Undo264Context *ctx) {
     for (int part = 0; part < 4; part++) {
         int subType = mb->u.pb.sub_mb_info[part].type;
 
-        ctx->curr_pic->pred_flags[mb->mbAddr][L0][part] = (subType & MB_TYPE_P0L0) > 0;
-        ctx->curr_pic->pred_flags[mb->mbAddr][L1][part] = (subType & MB_TYPE_P0L1) > 0;
-
         if (subType & SUB_MB_TYPE_DIRECT) {
-            derive_direct_mv(mb, part, ctx); // will override pred flags as needed
+            derive_direct_mv(mb, part, ctx);
         } else if (subType & SUB_MB_TYPE_8x8) {
             if (subType & MB_TYPE_P0L0) derive_sub_8x8_mv(mb, part, L0, ctx);
             if (subType & MB_TYPE_P0L1) derive_sub_8x8_mv(mb, part, L1, ctx);

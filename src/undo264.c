@@ -247,6 +247,8 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
             if (ctx->curr_pic->dump_info) picture_info_add_slice(sh, ctx);
 
 
+            if (IS_P_SLICE(sh->slice_type) || IS_B_SLICE(sh->slice_type)) setup_slice_refs(ctx, sh);
+
             if (sh->pps->cabac_flag) {
                 decode_slice_cabac(sh, ctx);
             } else {

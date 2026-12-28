@@ -63,8 +63,8 @@ static void fill_ctx_cache(bool filter_left, bool filter_top, int mb_width, Macr
         MacroblockMetadata metaA = ctx->mb_metadata[mbAddrA];
         for (int i = 0; i < 4; i++) {
             int i8x8 = 1 + (i/2)*2;
-            ctx->ref_cache[L0][i]       = pic->ref_pics[mbAddrA][L0][3+(i<<2)]->dpb_pic_id;
-            ctx->ref_cache[L1][i]       = pic->ref_pics[mbAddrA][L1][3+(i<<2)]->dpb_pic_id;
+            ctx->ref_cache[L0][i]       = pic->refs[mbAddrA].id[L0][1+(i&2)];
+            ctx->ref_cache[L1][i]       = pic->refs[mbAddrA].id[L1][1+(i&2)];
             ctx->mv_cache[L0][i<<1]     = pic->motion_val[mbAddrA][L0][3+(i<<2)][0];
             ctx->mv_cache[L0][(i<<1)+1] = pic->motion_val[mbAddrA][L0][3+(i<<2)][1];
             ctx->mv_cache[L1][i<<1]     = pic->motion_val[mbAddrA][L1][3+(i<<2)][0];
@@ -75,8 +75,8 @@ static void fill_ctx_cache(bool filter_left, bool filter_top, int mb_width, Macr
     }
     MacroblockMetadata meta = ctx->mb_metadata[mb->mbAddr];
     for (int i = 0 ; i < 16; i++) {
-        ctx->ref_cache[L0][4+i] = pic->ref_pics[mb->mbAddr][L0][i]->dpb_pic_id;
-        ctx->ref_cache[L1][4+i] = pic->ref_pics[mb->mbAddr][L1][i]->dpb_pic_id;
+        ctx->ref_cache[L0][4+i] = pic->refs[mb->mbAddr].id[L0][blk_8x8_of(i)];
+        ctx->ref_cache[L1][4+i] = pic->refs[mb->mbAddr].id[L1][blk_8x8_of(i)];
     }
     memcpy(&ctx->mv_cache[L0][8], &pic->motion_val[mb->mbAddr][L0][0], 32 * sizeof(int16_t));
     memcpy(&ctx->mv_cache[L1][8], &pic->motion_val[mb->mbAddr][L1][0], 32 * sizeof(int16_t));
@@ -96,8 +96,8 @@ static void fill_ctx_cache(bool filter_left, bool filter_top, int mb_width, Macr
         int mbAddrB = mb->mbAddr - mb_width;
         MacroblockMetadata metaB = ctx->mb_metadata[mbAddrB];
         for (int i = 0; i < 4; i++) {
-            ctx->ref_cache[L0][20+i]       = pic->ref_pics[mbAddrB][L0][12+i]->dpb_pic_id;
-            ctx->ref_cache[L1][20+i]       = pic->ref_pics[mbAddrB][L1][12+i]->dpb_pic_id;
+            ctx->ref_cache[L0][20+i]       = pic->refs[mbAddrB].id[L0][2+(i>>1)];
+            ctx->ref_cache[L1][20+i]       = pic->refs[mbAddrB].id[L1][2+(i>>1)];
         }
         memcpy(&ctx->mv_cache[L0][40], &pic->motion_val[mbAddrB][L0][12], 8 * sizeof(int16_t));
         memcpy(&ctx->mv_cache[L1][40], &pic->motion_val[mbAddrB][L1][12], 8 * sizeof(int16_t));

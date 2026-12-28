@@ -387,7 +387,7 @@ void decode_p_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
             for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
                 int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
                 MotionVector mv = (MotionVector) {
-                    pic->ref_idx[mb->mbAddr][L0][pos4x4],
+                    pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
                     pic->motion_val[mb->mbAddr][L0][pos4x4][0],
                     pic->motion_val[mb->mbAddr][L0][pos4x4][1],
                 };
@@ -411,7 +411,7 @@ void decode_p_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
                                                    (subW == 4 && subH == 8) * (subPart) +
                                                    (subW == 4 && subH == 4) * (subPart + (subPart/2)*2);
                     MotionVector mv = (MotionVector) {
-                        pic->ref_idx[mb->mbAddr][L0][pos4x4],
+                        pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
                         pic->motion_val[mb->mbAddr][L0][pos4x4][0],
                         pic->motion_val[mb->mbAddr][L0][pos4x4][1],
                     };
@@ -509,14 +509,14 @@ void decode_b_macroblock(Macroblock *mb,  Slice *slice, Undo264Context *ctx) {
             for (int part = 0; part < mb->u.pb.mb_info.part_count; part++) {
                 int pos4x4 = part * ((w == 8) * 2 + (h == 8) * 8);
                 int pos2x2 = map_4x4[pos4x4] / 4;
-                bool l0 = ctx->curr_pic->pred_flags[mb->mbAddr][L0][pos2x2];
-                bool l1 = ctx->curr_pic->pred_flags[mb->mbAddr][L1][pos2x2];
+                bool l0 = ctx->curr_pic->refs[mb->mbAddr].idx[L0][pos2x2] >= 0;
+                bool l1 = ctx->curr_pic->refs[mb->mbAddr].idx[L1][pos2x2] >= 0;
 
                 if (l0 + l1 == 1) {
                     int list = l0 ? L0 : L1;
 
                     MotionVector mv = (MotionVector) {
-                        pic->ref_idx[mb->mbAddr][list][pos4x4],
+                        pic->refs[mb->mbAddr].idx[list][blk_8x8_of(pos4x4)],
                         pic->motion_val[mb->mbAddr][list][pos4x4][0],
                         pic->motion_val[mb->mbAddr][list][pos4x4][1],
                     };
@@ -529,12 +529,12 @@ void decode_b_macroblock(Macroblock *mb,  Slice *slice, Undo264Context *ctx) {
                     }
                 } else if (l0 + l1 == 2) {
                     MotionVector mvL0 = (MotionVector) {
-                        pic->ref_idx[mb->mbAddr][L0][pos4x4],
+                        pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
                         pic->motion_val[mb->mbAddr][L0][pos4x4][0],
                         pic->motion_val[mb->mbAddr][L0][pos4x4][1],
                     };
                     MotionVector mvL1 = (MotionVector) {
-                        pic->ref_idx[mb->mbAddr][L1][pos4x4],
+                        pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(pos4x4)],
                         pic->motion_val[mb->mbAddr][L1][pos4x4][0],
                         pic->motion_val[mb->mbAddr][L1][pos4x4][1],
                     };
@@ -559,8 +559,8 @@ void decode_b_macroblock(Macroblock *mb,  Slice *slice, Undo264Context *ctx) {
                 uint8_t *temp_bi_buf = ctx->mc_temp_bi_buffers[(subW * subH) / 4 - 1];
                 uint8_t *temp_bi_buf_chroma = ctx->mc_temp_bi_buffers[(subW * subH) / 8 - 1];
 
-                bool l0 = ctx->curr_pic->pred_flags[mb->mbAddr][L0][part];
-                bool l1 = ctx->curr_pic->pred_flags[mb->mbAddr][L1][part];
+                bool l0 = ctx->curr_pic->refs[mb->mbAddr].idx[L0][part] >= 0;
+                bool l1 = ctx->curr_pic->refs[mb->mbAddr].idx[L1][part] >= 0;
 
                 if (l0 + l1 == 1) {
                     int list = l0 ? L0 : L1;
@@ -569,7 +569,7 @@ void decode_b_macroblock(Macroblock *mb,  Slice *slice, Undo264Context *ctx) {
                                                    (subW == 4 && subH == 8) * (subPart) +
                                                    (subW == 4 && subH == 4) * (subPart + (subPart/2)*2);
                         MotionVector mv = (MotionVector) {
-                            pic->ref_idx[mb->mbAddr][list][pos4x4],
+                            pic->refs[mb->mbAddr].idx[list][blk_8x8_of(pos4x4)],
                             pic->motion_val[mb->mbAddr][list][pos4x4][0],
                             pic->motion_val[mb->mbAddr][list][pos4x4][1],
                         };
@@ -586,12 +586,12 @@ void decode_b_macroblock(Macroblock *mb,  Slice *slice, Undo264Context *ctx) {
                                                    (subW == 4 && subH == 8) * (subPart) +
                                                    (subW == 4 && subH == 4) * (subPart + (subPart/2)*2);
                         MotionVector mvL0 = (MotionVector) {
-                            pic->ref_idx[mb->mbAddr][L0][pos4x4],
+                            pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(pos4x4)],
                             pic->motion_val[mb->mbAddr][L0][pos4x4][0],
                             pic->motion_val[mb->mbAddr][L0][pos4x4][1],
                         };
                         MotionVector mvL1 = (MotionVector) {
-                            pic->ref_idx[mb->mbAddr][L1][pos4x4],
+                            pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(pos4x4)],
                             pic->motion_val[mb->mbAddr][L1][pos4x4][0],
                             pic->motion_val[mb->mbAddr][L1][pos4x4][1],
                         };

@@ -18,6 +18,14 @@ enum DpbStatus {
     LONG_TERM_REF     = 2,
 };
 
+/* references of a macroblock
+ * all the blocks of a 8x8 partition share the same one.
+ * a list that a partition does not use has index -1 and id 0, and so have both lists in intra macroblocks */
+typedef struct MbRefs {
+    int8_t   idx[2][4]; // ref_idx, in the lists of the slice of the macroblock
+    uint16_t id [2][4]; // dpb_pic_id of the picture, which still tells what it was once the lists of the slice are gone
+} MbRefs ;
+
 typedef struct Picture {
 
 	uint8_t   *luma;
@@ -25,11 +33,8 @@ typedef struct Picture {
 	uint8_t   *cr;
 
 	int *mb_types;
-	bool (*pred_flags) [2][4];
-
 	int16_t (*motion_val)[2][16][2];
-	int8_t (*ref_idx)   [2][16];
-	struct Picture *(*ref_pics)[2][16];
+	MbRefs *refs;
 
 	/* see picture_info.h. It is allocated the first time the info of the picture is recorded and then reused, so having
 	 * one does not mean that it is filled: dump_info tells */
@@ -55,8 +60,6 @@ typedef struct Picture {
     uint16_t view_id;
     bool     anchor_pic_flag;
     bool     inter_view_flag;   // can be used as an inter-view reference by the next views of its access unit
-    bool in_list[2];
-    int  lowest_list_index[2];
 
     /* access unit of the picture: the pictures of all the views of one access unit share au_idx, and once the
      * access unit is decoded, au_num_views is the number of its view components that were decoded.

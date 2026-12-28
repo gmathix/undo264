@@ -42,6 +42,11 @@ extern const int QPcTable[52];
 extern const int luma_location_diff[4][2];
 extern const uint8_t map_4x4[16];
 
+/* 8x8 block the 4x4 block is in (numbered in raster order) */
+static always_inline int blk_8x8_of(int blk4x4) {
+    return (blk4x4 >> 3) << 1 | (blk4x4 >> 1 & 1);
+}
+
 
 extern const int16_t blk_4x4_mb_neighbors        [16][4];
 extern const int8_t  blk_4x4_neighbor_idx        [16][4];
@@ -290,14 +295,10 @@ static always_inline void reset_mb(Macroblock *mb, int mbAddr, const Undo264Cont
 
 
 static always_inline void reset_motion_info(int mbAddr, const Undo264Context *ctx) {
-    for (int i = 0; i < 16; i++) {
-        ctx->curr_pic->ref_pics[mbAddr][L0][i] = &EMPTY_PICTURE;
-        ctx->curr_pic->ref_pics[mbAddr][L1][i] = &EMPTY_PICTURE;
-    }
+    MbRefs *refs = &ctx->curr_pic->refs[mbAddr];
     memset(ctx->curr_pic->motion_val[mbAddr], 0, 2 * 16 * 2 * sizeof(int16_t));
-    memset(ctx->curr_pic->ref_idx[mbAddr], -1, 2 * 16 * sizeof(int8_t));
-    memset(&ctx->curr_pic->pred_flags[mbAddr][L0][0], false, 4);
-    memset(&ctx->curr_pic->pred_flags[mbAddr][L1][0], false, 4);
+    memset(refs->idx, -1, sizeof(refs->idx));
+    memset(refs->id,   0, sizeof(refs->id));
 }
 
 

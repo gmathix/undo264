@@ -330,13 +330,13 @@ int CAFUNC(read_ref_idx,
         int aType = MB_TYPE_SKIP, bType = MB_TYPE_SKIP;
         if (n.a.av) {
             aType = ctx->mb_metadata[mb->mbAddr + n.a.mb_off].mb_type;
-            int refIdxA = ctx->curr_pic->ref_idx[mb->mbAddr + n.a.mb_off][list][n.a.idx];
+            int refIdxA = ctx->curr_pic->refs[mb->mbAddr + n.a.mb_off].idx[list][blk_8x8_of(n.a.idx)];
             refIdxZeroA = refIdxA <= 0;
             predModeEqualA = refIdxA >= 0;
         }
         if (n.b.av) {
             bType = ctx->mb_metadata[mb->mbAddr + n.b.mb_off].mb_type;
-            int refIdxB = ctx->curr_pic->ref_idx[mb->mbAddr + n.b.mb_off][list][n.b.idx];
+            int refIdxB = ctx->curr_pic->refs[mb->mbAddr + n.b.mb_off].idx[list][blk_8x8_of(n.b.idx)];
             refIdxZeroB = refIdxB <= 0;
             predModeEqualB = refIdxB >= 0;
         }
@@ -391,8 +391,8 @@ int CAFUNC(read_mvd,
 
         Neighbors n = derive_neighbors_4x4(mb, pos4x4, ctx);
 
-        bool predModeEqualA = n.a.av && ctx->curr_pic->ref_idx[mb->mbAddr + n.a.mb_off][list][n.a.idx] >= 0;
-        bool predModeEqualB = n.b.av && ctx->curr_pic->ref_idx[mb->mbAddr + n.b.mb_off][list][n.b.idx] >= 0;
+        bool predModeEqualA = n.a.av && ctx->curr_pic->refs[mb->mbAddr + n.a.mb_off].idx[list][blk_8x8_of(n.a.idx)] >= 0;
+        bool predModeEqualB = n.b.av && ctx->curr_pic->refs[mb->mbAddr + n.b.mb_off].idx[list][blk_8x8_of(n.b.idx)] >= 0;
 
         MacroblockMetadata metaA = n.a.av ? ctx->mb_metadata[mb->mbAddr + n.a.mb_off] : (MacroblockMetadata) {0};
         MacroblockMetadata metaB = n.b.av ? ctx->mb_metadata[mb->mbAddr + n.b.mb_off] : (MacroblockMetadata) {0};
@@ -704,7 +704,7 @@ void CAFUNC(read_mb_pred,
                 for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
                     int blkIdx = (w == 16) * (part * 8 + blk) +
                                  (w ==  8) * (part * 2 + blk + 2*(blk/2));
-                    ctx->curr_pic->ref_idx[mb->mbAddr][L0][blkIdx] = ref_idx;
+                    ctx->curr_pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(blkIdx)] = ref_idx;
                 }
             }
         }
@@ -718,7 +718,7 @@ void CAFUNC(read_mb_pred,
                 for (int blk = 0; blk < (w >> 2) * (h >> 2); blk++) {
                     int blkIdx = (w == 16) * (part * 8 + blk) +
                                  (w ==  8) * (part * 2 + blk + 2*(blk/2));
-                    ctx->curr_pic->ref_idx[mb->mbAddr][L1][blkIdx] = ref_idx;
+                    ctx->curr_pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(blkIdx)] = ref_idx;
                 }
             }
         }
@@ -779,7 +779,7 @@ void CAFUNC(read_sub_mb_pred,
             mb->u.pb.ref_idx[L0][part] = ref_idx;
             for (int blk = 0; blk < 4; blk++) {
                 int blkIdx = pos4x4 + blk + 2*(blk/2);
-                ctx->curr_pic->ref_idx[mb->mbAddr][L0][blkIdx] = ref_idx;
+                ctx->curr_pic->refs[mb->mbAddr].idx[L0][blk_8x8_of(blkIdx)] = ref_idx;
             }
         }
     }
@@ -792,7 +792,7 @@ void CAFUNC(read_sub_mb_pred,
             mb->u.pb.ref_idx[L1][part] = ref_idx;
             for (int blk = 0; blk < 4; blk++) {
                 int blkIdx = pos4x4 + blk + 2*(blk/2);
-                ctx->curr_pic->ref_idx[mb->mbAddr][L1][blkIdx] = ref_idx;
+                ctx->curr_pic->refs[mb->mbAddr].idx[L1][blk_8x8_of(blkIdx)] = ref_idx;
             }
         }
     }
@@ -938,10 +938,7 @@ void CAFUNC(read_macroblock,
     mb->t_8x8_flag = 0;
     memset(meta->coded_block_flag, 0, 14 * 16);
     memset(meta->mvd, 0, 2 * 16 * 2 * sizeof(int16_t));
-    for (int blk = 0; blk < 16; blk++) {
-        ctx->curr_pic->ref_idx[mb->mbAddr][L0][blk] = 0;
-        ctx->curr_pic->ref_idx[mb->mbAddr][L1][blk] = 0;
-    }
+    memset(ctx->curr_pic->refs[mb->mbAddr].idx, 0, sizeof(ctx->curr_pic->refs->idx));
 
 
 

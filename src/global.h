@@ -157,6 +157,7 @@ extern char* profile_to_string(int profile);
 /* MVC limits of undo264. The syntax allows up to 1024 views, but a stream with more views than that
  * is rejected as unsupported (a decoder can only decode the views that its DPB can hold anyway) */
 #define MAX_MVC_VIEWS       32
+#define MAX_PIC_IDS         (32 * MAX_MVC_VIEWS) // dpb_pic_id is below that
 #define MAX_INTER_VIEW_REFS 15  // num_{non_}anchor_refs_lX[i] <= Min(15, num_views_minus1)
 
 /* nal_units_header_mvc_extension(), 3 bytes following the NAL header byte of
