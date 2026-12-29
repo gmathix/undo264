@@ -46,7 +46,6 @@ typedef struct Undo264Context {
     struct DPB              *dpb;
     struct DSPContext       *dsp;
     struct FrameOutputQueue *output_queue;
-    struct Macroblock       *scratchMb;
     struct Macroblock       *currMb;
     struct MvcState         *mvc;
     struct NalUnit          *next_nal_unit;
@@ -162,12 +161,6 @@ typedef struct Undo264Context {
     int16_t qpel_pass_buf_8  [ 8+5];
     int16_t qpel_pass_buf_4  [ 4+5];
     int16_t *qpel_pass_buffers[4];
-
-
-    // small buffers used for bS derivation
-    int16_t  mv_cache          [2][48];
-    uint16_t ref_cache         [2][24]; // dpb_pic_id of the reference pictures, unique across views
-    uint8_t  coded_cache          [24]; // whether the block has coefficients
 } Undo264Context ;
 
 

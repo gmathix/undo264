@@ -4,13 +4,12 @@
 
 
 
-// good luck for reading that! i'm planning to write documentation comments in the definitive version of this file
 
 
 #include <immintrin.h>
 
-#include "loopfilter.h"
-#include "global.h"
+#include "../../loopfilter.h"
+#include "../../global.h"
 
 
 // _mm_subs_epu8 saturates to 0 instead of wrapping, so whatever direction is positive is retained
@@ -25,6 +24,10 @@
 #define THRESH_MASK_SET1_epi8(r, thresh) _mm_subs_epu8(THRESH_MASK_epu8(r, thresh), _mm_set1_epi8((char)0xFE))
 
 #define CLIP3_epi16(min, max, r) _mm_max_epi16(min, _mm_min_epi16(max, r))
+
+// tc0 of the 4 blocks along an edge : 16 pixels of 8 bits, or 8 pixels of 16 bits (0x00FF where it is -1)
+#define SPREAD_TC0_LUMA(tc0)   _mm_shuffle_epi8(_mm_cvtsi32_si128((int)(tc0)), _mm_setr_epi8(0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3))
+#define SPREAD_TC0_CHROMA(tc0) _mm_shuffle_epi8(_mm_cvtsi32_si128((int)(tc0)), _mm_setr_epi8(0,-1,0,-1, 1,-1,1,-1, 2,-1,2,-1, 3,-1,3,-1))
 
 #define add16(a, b) _mm_add_epi16(a, b)
 #define srai16(a, b) _mm_srai_epi16(a, b)
@@ -194,7 +197,7 @@ static always_inline void store_strided_sse_8(uint8_t *dst, int stride, strided_
 
 
 
-void deblock_edge_weak_luma_h_sse4(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_luma_h_sse4(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     __m128i zero_reg = _mm_setzero_si128();
 
     __m128i p0 = _mm_loadu_si128((__m128i*)&dst[-1*stride]);
@@ -204,7 +207,7 @@ void deblock_edge_weak_luma_h_sse4(uint8_t *dst, int stride, int alpha, int beta
     __m128i q1 = _mm_loadu_si128((__m128i*)&dst[ 1*stride]);
     __m128i q2 = _mm_loadu_si128((__m128i*)&dst[ 2*stride]);
 
-    __m128i tc0 = _mm_load_si128((__m128i*)get_tc0_table(bS, indexA));
+    __m128i tc0 = SPREAD_TC0_LUMA(tc0_edge);
     __m128i skip = _mm_cmpgt_epi8(tc0, _mm_set1_epi8(-1));
 
     __m128i alpha_reg = _mm_set1_epi8(alpha);
@@ -292,7 +295,7 @@ void deblock_edge_weak_luma_h_sse4(uint8_t *dst, int stride, int alpha, int beta
 }
 
 
-void deblock_edge_weak_luma_v_sse4(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_luma_v_sse4(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     __m128i zero_reg = _mm_setzero_si128();
 
 
@@ -301,7 +304,7 @@ void deblock_edge_weak_luma_v_sse4(uint8_t *dst, int stride, int alpha, int beta
     p2 = load.c0; p1 = load.c1; p0 = load.c2;
     q0 = load.c3; q1 = load.c4; q2 = load.c5;
 
-    __m128i tc0 = _mm_load_si128((__m128i*)get_tc0_table(bS, indexA));
+    __m128i tc0 = SPREAD_TC0_LUMA(tc0_edge);
     __m128i skip = _mm_cmpgt_epi8(tc0, _mm_set1_epi8(-1));
 
     __m128i alpha_reg = _mm_set1_epi8(alpha);
@@ -625,7 +628,7 @@ void deblock_edge_strong_luma_v_sse4(uint8_t *dst, int stride, int alpha, int be
 
 
 
-void deblock_edge_weak_chroma_h_sse4(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_chroma_h_sse4(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     __m128i zero_reg = _mm_setzero_si128();
 
     __m128i p0 = _mm_cvtepu8_epi16(_mm_loadu_si64(&dst[-1*stride]));
@@ -633,9 +636,7 @@ void deblock_edge_weak_chroma_h_sse4(uint8_t *dst, int stride, int alpha, int be
     __m128i q0 = _mm_cvtepu8_epi16(_mm_loadu_si64(&dst[ 0*stride]));
     __m128i q1 = _mm_cvtepu8_epi16(_mm_loadu_si64(&dst[ 1*stride]));
 
-    __m128i tc0 = _mm_load_si128((__m128i*)get_tc0_table(bS, indexA));
-    tc0 = _mm_and_si128(tc0, _mm_set_epi8(0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF,
-                                                0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF));
+    __m128i tc0 = SPREAD_TC0_CHROMA(tc0_edge);
     __m128i skip = _mm_cmplt_epi16(tc0, _mm_set1_epi16(0x0080));
 
     __m128i alpha_reg = _mm_set1_epi16(alpha);
@@ -658,7 +659,7 @@ void deblock_edge_weak_chroma_h_sse4(uint8_t *dst, int stride, int alpha, int be
     _mm_storeu_si64(&dst[ 0*stride], _mm_packus_epi16(q0, zero_reg));
 }
 
-void deblock_edge_weak_chroma_v_sse4(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_chroma_v_sse4(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     __m128i zero_reg = _mm_setzero_si128();
 
     __m128i p0, p1, q0, q1;
@@ -668,9 +669,7 @@ void deblock_edge_weak_chroma_v_sse4(uint8_t *dst, int stride, int alpha, int be
     q0 = load.c2;
     q1 = load.c3;
 
-    __m128i tc0 = _mm_load_si128((__m128i*)get_tc0_table(bS, indexA));
-    tc0 = _mm_and_si128(tc0, _mm_set_epi8(0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF,
-                                                0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF, 0x00, (char)0xFF));
+    __m128i tc0 = SPREAD_TC0_CHROMA(tc0_edge);
     __m128i skip = _mm_cmplt_epi16(tc0, _mm_set1_epi16(0x0080));
 
     __m128i alpha_reg = _mm_set1_epi16(alpha);
@@ -759,3 +758,35 @@ void deblock_edge_strong_chroma_v_sse4(uint8_t *dst, int stride, int alpha, int 
 #undef TRANSPOSE8x8_SSE
 #undef HELPER_DEBLOCK_8_PIX_STRONG_LUMA
 #undef HELPER_DEBLOCK_8_PIX_WEAK_LUMA
+
+
+
+
+/* the SIMD version of motion_differs() in dsp/deblock.c */
+static always_inline uint32_t motion_differs_sse4(int16_t (*mv)[2], int16_t (*inside)[2], int16_t (*left)[2],
+                                                  int16_t (*top)[2]) {
+    __m128i three = _mm_set1_epi16(3);
+    __m128i above = _mm_loadu_si128((__m128i*)top[12]);
+    __m128i v[4], h[4];
+
+    for (int y = 0; y < 4; y++) {
+        __m128i row    = _mm_loadu_si128((__m128i*)mv[4*y]);
+        __m128i in_row = _mm_loadu_si128((__m128i*)inside[4*y]);
+        __m128i before = _mm_alignr_epi8(in_row, _mm_loadu_si128((__m128i*)left[4*y]), 12);
+
+        v[y]  = _mm_cmpgt_epi16(_mm_abs_epi16(_mm_sub_epi16(row, before)), three);
+        h[y]  = _mm_cmpgt_epi16(_mm_abs_epi16(_mm_sub_epi16(row, above)), three);
+        above = in_row;
+    }
+
+    // x and y differ or not -> one byte per block, that is not 0 if one of them does: the saturation keeps that
+    __m128i v8 = _mm_packs_epi16(_mm_packs_epi32(v[0], v[1]), _mm_packs_epi32(v[2], v[3]));
+    __m128i h8 = _mm_packs_epi16(_mm_packs_epi32(h[0], h[1]), _mm_packs_epi32(h[2], h[3]));
+    __m128i zero = _mm_setzero_si128();
+    uint32_t same = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v8, zero)) | (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(h8, zero)) << 16;
+    return ~same;
+}
+
+uint32_t deblock_motion_edges_sse4(int16_t (*mv)[2][16][2], MbRefs *refs, int left, int top) {
+    MOTION_EDGES(motion_differs_sse4)
+}

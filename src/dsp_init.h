@@ -8,6 +8,7 @@
 
 #include "global.h"
 #include "mb.h"
+#include "picture.h"
 #include "undo264_internal.h"
 
 
@@ -16,15 +17,16 @@ typedef void (*qpel_func_array[16])(const uint8_t*, uint8_t*, int16_t*, int);
 
 typedef struct DSPContext {
     /* deblocking filter */
-    void (*deblock_edge_weak_luma_h)(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS);
-    void (*deblock_edge_weak_luma_v)(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS);
+    void (*deblock_edge_weak_luma_h)(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0);
+    void (*deblock_edge_weak_luma_v)(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0);
     void (*deblock_edge_strong_luma_h)(uint8_t *dst, int stride, int alpha, int beta);
     void (*deblock_edge_strong_luma_v)(uint8_t *dst, int stride, int alpha, int beta);
 
-    void (*deblock_edge_weak_chroma_h)(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS);
-    void (*deblock_edge_weak_chroma_v)(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS);
+    void (*deblock_edge_weak_chroma_h)(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0);
+    void (*deblock_edge_weak_chroma_v)(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0);
     void (*deblock_edge_strong_chroma_h)(uint8_t *dst, int stride, int alpha, int beta);
     void (*deblock_edge_strong_chroma_v)(uint8_t *dst, int stride, int alpha, int beta);
+    uint32_t (*deblock_motion_edges)(int16_t (*mv)[2][16][2], MbRefs *refs, int left, int top);
 
 
     /* weighted pred */

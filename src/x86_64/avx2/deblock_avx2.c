@@ -6,8 +6,8 @@
 
 #include <immintrin.h>
 
-#include "loopfilter.h"
-#include "global.h"
+#include "../../loopfilter.h"
+#include "../../global.h"
 
 
 
@@ -177,7 +177,7 @@ static always_inline void store_strided_avx_8(uint8_t *dst, int stride, strided_
 
 
 
-void deblock_edge_weak_luma_h_avx2(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_luma_h_avx2(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     __m256i zero_reg = _mm256_setzero_si256();
     __m256i cliphi_reg = _mm256_set1_epi16(0x00FF);
 
@@ -189,7 +189,7 @@ void deblock_edge_weak_luma_h_avx2(uint8_t *dst, int stride, int alpha, int beta
     __m256i q1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((__m128i*)&dst[ 1*stride]));
     __m256i q2 = _mm256_cvtepu8_epi16(_mm_loadu_si128((__m128i*)&dst[ 2*stride]));
 
-    __m256i tc0 = _mm256_cvtepu8_epi16(_mm_load_si128((__m128i*)get_tc0_table(bS, indexA)));
+    __m256i tc0 = _mm256_cvtepu8_epi16(SPREAD_TC0_LUMA(tc0_edge));
     __m256i tc0_neg = sub16(zero_reg, tc0);
     __m256i skip = _mm256_cmpgt_epi16(_mm256_set1_epi16(0x0080), tc0);
 
@@ -238,7 +238,7 @@ void deblock_edge_weak_luma_h_avx2(uint8_t *dst, int stride, int alpha, int beta
     _mm_storeu_si128((__m128i*)&dst[ 1*stride], _mm_packus_epi16(_mm256_castsi256_si128(q1), _mm256_extracti128_si256(q1, 1)));
 }
 
-void deblock_edge_weak_luma_v_avx2(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_luma_v_avx2(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     __m256i zero_reg = _mm256_setzero_si256();
     __m256i cliphi_reg = _mm256_set1_epi16(0x00FF);
 
@@ -254,7 +254,7 @@ void deblock_edge_weak_luma_v_avx2(uint8_t *dst, int stride, int alpha, int beta
 
 
 
-    __m256i tc0 = _mm256_cvtepu8_epi16(_mm_load_si128((__m128i*)get_tc0_table(bS, indexA)));
+    __m256i tc0 = _mm256_cvtepu8_epi16(SPREAD_TC0_LUMA(tc0_edge));
     __m256i tc0_neg = sub16(zero_reg, tc0);
     __m256i skip = _mm256_cmpgt_epi16(_mm256_set1_epi16(0x0080), tc0);
 

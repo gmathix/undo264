@@ -2,7 +2,7 @@
 // Created by gmathix on 8/23/26.
 //
 
-#include "dsp_init.h"
+#include "../dsp_init.h"
 
 
 #define HEIGHT 16
@@ -84,6 +84,7 @@ static void dsp_init_x86(const Undo264Context *ctx) {
         dsp->deblock_edge_weak_chroma_v   = deblock_edge_weak_chroma_v_sse4;
         dsp->deblock_edge_strong_chroma_h = deblock_edge_strong_chroma_h_sse4;
         dsp->deblock_edge_strong_chroma_v = deblock_edge_strong_chroma_v_sse4;
+        dsp->deblock_motion_edges         = deblock_motion_edges_sse4;
     }
 
     /* avx2 */

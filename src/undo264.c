@@ -94,7 +94,6 @@ PRIVATE static bool alloc_members(Undo264Context *ctx) {
     ctx->output_queue  = calloc(1, sizeof(FrameOutputQueue));
     ctx->ps            = calloc(1, sizeof(ParamSets));
     ctx->pool          = calloc(1, sizeof(PicturePool));
-    ctx->scratchMb     = calloc(1, sizeof(Macroblock));
     ctx->currMb        = calloc(1, sizeof(Macroblock));
     ctx->next_nal_unit = calloc(1, sizeof(NalUnit));
 
@@ -106,7 +105,7 @@ PRIVATE static bool alloc_members(Undo264Context *ctx) {
     cavlc_init(ctx, ctx->cavlc);
 
     return ctx->cabac && ctx->cavlc && ctx->dsp && ctx->br && ctx->ps && ctx->current_slice &&
-        ctx->dpb && ctx->mvc && ctx->pool && ctx->scratchMb && ctx->currMb && ctx->output_queue &&
+        ctx->dpb && ctx->mvc && ctx->pool && ctx->currMb && ctx->output_queue &&
         ctx->next_nal_unit && ctx->nal_payload && ctx->nal_br && ctx->levelScale4x4 && ctx->levelScale8x8;
 }
 
@@ -122,7 +121,6 @@ PRIVATE static void free_members(Undo264Context *ctx) {
     free(ctx->mvc);
     free(ctx->pool);
     free(ctx->output_queue);
-    free(ctx->scratchMb);
     free(ctx->currMb);
     free(ctx->next_nal_unit);
     free(ctx->nal_payload);
@@ -526,7 +524,6 @@ PUBLIC void undo264_free(Undo264Decoder **dec) {
     free(ctx->nal_br);
     free(ctx->dsp);
     free(ctx->currMb);
-    free(ctx->scratchMb);
     free(ctx->next_nal_unit);
     free(ctx->ps);
     free(ctx->current_slice);

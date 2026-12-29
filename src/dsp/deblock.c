@@ -3,21 +3,21 @@
 //
 
 
-#include "loopfilter.h"
-#include "global.h"
+#include "../loopfilter.h"
+#include "../global.h"
 
 
-void deblock_edge_weak_luma_h(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_luma_h(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
 
     uint8_t p0, p1, p2, q0, q1, q2;
     int aP, aQ;
 
     for (int edge = 0; edge < 4; edge++) {
-        if (bS[edge] == 0) {
+        int tc0 = edge_tc0_of(tc0_edge, edge);
+        if (tc0 < 0) {
             dst += 4;
             continue;
         }
-        int tc0 = treshold_table[bS[edge]-1][indexA];
 
         for (int i = 0; i < 4; i++) {
             p0 = dst[-1*stride];  p1 = dst[-2*stride];  p2 = dst[-3*stride];
@@ -48,17 +48,17 @@ void deblock_edge_weak_luma_h(uint8_t *dst, int stride, int alpha, int beta, int
     }
 }
 
-void deblock_edge_weak_luma_v(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_luma_v(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
 
     uint8_t p0, p1, p2, q0, q1, q2;
     int aP, aQ;
 
     for (int edge = 0; edge < 4; edge++) {
-        if (bS[edge] == 0) {
+        int tc0 = edge_tc0_of(tc0_edge, edge);
+        if (tc0 < 0) {
             dst += 4*stride;
             continue;
         }
-        int tc0 = treshold_table[bS[edge]-1][indexA];
 
         for (int i = 0; i < 4; i++) {
             p0 = dst[-1];  p1 = dst[-2];  p2 = dst[-3];
@@ -167,16 +167,16 @@ void deblock_edge_strong_luma_v(uint8_t *dst, int stride, int alpha, int beta) {
     }
 }
 
-void deblock_edge_weak_chroma_h(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_chroma_h(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
 
     uint8_t p0, p1, q0, q1;
 
     for (int edge = 0; edge < 4; edge++) {
-        if (bS[edge] == 0) {
+        int tc0 = edge_tc0_of(tc0_edge, edge);
+        if (tc0 < 0) {
             dst += 2;
             continue;
         }
-        int tc0 = treshold_table[bS[edge]-1][indexA];
 
         for (int i = 0; i < 2; i++) {
             p0 = dst[-1*stride];  p1 = dst[-2*stride];
@@ -197,15 +197,15 @@ void deblock_edge_weak_chroma_h(uint8_t *dst, int stride, int alpha, int beta, i
         }
     }
 }
-void deblock_edge_weak_chroma_v(uint8_t *dst, int stride, int alpha, int beta, int indexA, int *bS) {
+void deblock_edge_weak_chroma_v(uint8_t *dst, int stride, int alpha, int beta, uint32_t tc0_edge) {
     uint8_t p0, p1, q0, q1;
 
     for (int edge = 0; edge < 4; edge++) {
-        if (bS[edge] == 0) {
+        int tc0 = edge_tc0_of(tc0_edge, edge);
+        if (tc0 < 0) {
             dst += 2*stride;
             continue;
         }
-        int tc0 = treshold_table[bS[edge]-1][indexA];
 
         for (int i = 0; i < 2; i++) {
             p0 = dst[-1];  p1 = dst[-2];
@@ -269,4 +269,25 @@ void deblock_edge_strong_chroma_v(uint8_t *dst, int stride, int alpha, int beta)
             dst += stride;
         }
     }
+}
+
+
+/* Masks of the 4x4 blocks (raster order) whose motion vector is 4 quarter pixels or more away from the one of the block on
+ * their left (bits 0-15), and of the block above (bits 16-31). `mv` has the vectors of the macroblock, `inside`, `left` and `top`
+ * those that they are compared with, in the macroblock and in its neighbours */
+static always_inline uint32_t motion_differs(int16_t (*mv)[2],   int16_t (*inside)[2],
+                                             int16_t (*left)[2], int16_t (*top)[2]) {
+    uint32_t mask = 0;
+    for (int blk = 0; blk < 16; blk++) {
+        int16_t *a = blk & 3 ? inside[blk-1] : left[blk+3];
+        int16_t *b = blk > 3 ? inside[blk-4] : top[blk+12];
+        uint32_t v = ABS(mv[blk][0] - a[0]) >= 4 || ABS(mv[blk][1] - a[1]) >= 4;
+        uint32_t h = ABS(mv[blk][0] - b[0]) >= 4 || ABS(mv[blk][1] - b[1]) >= 4;
+        mask |= v << blk | h << (16 + blk);
+    }
+    return mask;
+}
+
+uint32_t deblock_motion_edges(int16_t (*mv)[2][16][2], MbRefs *refs, int left, int top) {
+    MOTION_EDGES(motion_differs)
 }
