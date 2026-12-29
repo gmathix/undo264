@@ -18,6 +18,13 @@
  * - No dummy macroblock anymore (ctx->scratchMb)
  * - A macroblock of a P slice next to one of a B slice (in the same picture) now compares both lists : L1 was ignored,
  *   but no stream of the conformance suites shows it.
+ *
+ *
+ * Commit 452f34a6:
+ * - Decode one row of macroblocks behind the decoding instead of everything after the slice.
+ *   The samples, vectors and metadata are still in the L2 cache when they are filtered ; it stays one row behind
+ *   because intra prediction needs unfiltered sample.
+ *   About 12% fewer last-level cache misses, but about 1% fewer cycles, which is within the noise of a busy machine.
  */
 
 
