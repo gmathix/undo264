@@ -327,6 +327,21 @@ static always_inline void reset_motion_info(int mbAddr, const Undo264Context *ct
 }
 
 
+/* mb->QPY has to be set even for PCM macroblocks, because the deblocking filter needs it */
+static always_inline void set_mb_qp(Macroblock *mb, bool pcm, PPS *pps) {
+    int offsets[2] = {
+        pps->chroma_qp_index_offset,
+        pps->second_chroma_qp_index_offset
+    };
+
+    mb->meta->QPY = pcm ? 0 : mb->QPY;
+    for (int c = 0; c < 2; c++) {
+        mb->QPC[c]       = QPcTable[_clip3(0, 51, mb->QPY + offsets[c])];
+        mb->meta->QPC[c] = pcm ? QPcTable[_clip3(0, 51, offsets[c])] : mb->QPC[c];
+    }
+}
+
+
 void decode_i_macroblock(Macroblock *mb, struct Slice *slice, Undo264Context *ctx);
 void decode_pb_macroblock(Macroblock *mb, struct Slice *slice, Undo264Context *ctx);
 

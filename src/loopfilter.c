@@ -80,11 +80,9 @@ static always_inline Thresholds thresholds_of(int qp0, int qp1, SliceHeader *sh)
 }
 
 static void derive_thresholds(EdgeThresholds *t, MacroblockMetadata *mb, MacroblockMetadata *other, SliceHeader *sh) {
-    int used0 = !IS_PCM(mb->mb_type);
-    int used1 = !IS_PCM(other->mb_type);
-    t->plane[0] = thresholds_of(used0 * mb->QPY,    used1 * other->QPY,    sh);
-    t->plane[1] = thresholds_of(used0 * mb->QPC[0], used1 * other->QPC[0], sh);
-    t->plane[2] = thresholds_of(used0 * mb->QPC[1], used1 * other->QPC[1], sh);
+    t->plane[0] = thresholds_of(mb->QPY,    other->QPY,    sh);
+    t->plane[1] = thresholds_of(mb->QPC[0], other->QPC[0], sh);
+    t->plane[2] = thresholds_of(mb->QPC[1], other->QPC[1], sh);
 }
 
 

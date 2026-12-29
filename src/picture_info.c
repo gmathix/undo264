@@ -345,7 +345,7 @@ void picture_info_add_macroblock(const Macroblock *mb, Undo264Context *ctx) {
 
     info->slice_idx[addr]     = slice;
     info->mb_type[addr]       = public_mb_type(type);
-    info->qp[addr]            = meta->QPY;
+    info->qp[addr]            = (uint8_t)mb->QPY;
     info->cbp[addr]           = IS_PCM(type) ? 47 : (uint8_t)(meta->cbp_chroma << 4 | meta->cbp_luma); // PCM ones do not have it
     info->transform_8x8[addr] = meta->t_8x8_flag;
 

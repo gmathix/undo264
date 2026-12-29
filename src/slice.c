@@ -859,14 +859,7 @@ void CAFUNC(read_macroblock,
         }
     }
 
-    int qPiCb = _clip3(0, 51, mb->QPY + pps->chroma_qp_index_offset);
-    int qPiCr = _clip3(0, 51, mb->QPY + pps->second_chroma_qp_index_offset);
-    mb->QPC[0] = QPcTable[qPiCb];
-    mb->QPC[1] = QPcTable[qPiCr];
-
-    meta->QPY = mb->QPY;
-    meta->QPC[0] = mb->QPC[0];
-    meta->QPC[1] = mb->QPC[1];
+    set_mb_qp(mb, IS_PCM(type), pps);
 
     ctx->prevQPY = mb->QPY;
 }
@@ -936,16 +929,9 @@ void CAFUNC(decode_slice,
                     mb->residuals.cbp_luma = 0;
                     mb->residuals.cbp_chroma = 0;
 
-                    int qPiCb = _clip3(0, 51, mb->QPY + pps->chroma_qp_index_offset);
-                    int qPiCr = _clip3(0, 51, mb->QPY + pps->second_chroma_qp_index_offset);
-                    mb->QPC[0] = QPcTable[qPiCb];
-                    mb->QPC[1] = QPcTable[qPiCr];
-
                     MacroblockMetadata *meta = mb->meta;
                     CACALL(reset_metadata, meta, MB_TYPE_SKIP);
-                    meta->QPY         = mb->QPY;
-                    meta->QPC[0]      = mb->QPC[0];
-                    meta->QPC[1]      = mb->QPC[1];
+                    set_mb_qp(mb, false, pps);
                     ctx->curr_pic->mb_types[mb->mbAddr] = mb->mb_type;
                     #if CABAC
                         memset(ctx->mvd[mb->mbAddr], 0, sizeof(ctx->mvd[0]));
