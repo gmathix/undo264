@@ -4,6 +4,21 @@
 
 
 
+
+/* Optimizations after commit 77263061 on branch perf-2 :
+ * - The bS of the 32 edges of a macroblock are 2 masks : the blocks with coefficients (coded_blocks, shifted),
+ *   and those with a different motion, that a new kernel compares 4 at a time (scalar version and SSE4).
+ *   No more copies of the vectors, refs and coeffs in caches.
+ * - The motion is not looked at when all the edges have coeffs, the crossed comparison of the lists only when one
+ *   finds a difference, and the QPs only for the edges that are filtered. An edge with no bS or with alpha or beta 0
+ *   does not reach the kernels.
+ * - The filters get the tc0 of the 4 blocks in 32 bits instead of the index of a 212 kb table.
+ * - No dummy macroblock anymore (ctx->scratchMb)
+ * - A macroblock of a P slice next to one of a B slice (in the same picture) now compares both lists : L1 was ignored,
+ *   but no stream of the conformance suites shows it.
+ */
+
+
 #include "loopfilter.h"
 
 
