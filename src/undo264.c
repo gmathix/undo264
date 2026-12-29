@@ -255,9 +255,7 @@ PRIVATE int dispatch_nal_unit(NalUnit *nal_unit, Undo264Context *ctx) {
 
             Slice *slice = ctx->current_slice;
             LOG_DEBUG(ctx, "  %d macroblocks decoded", slice->num_mbs);
-            if (ctx->settings.deblock && sh->disable_deblocking_filter_idc != 1) {
-                deblock_slice(ctx->curr_pic, sh, ctx);
-            }
+            deblock_rows_above(ctx->mb_height, ctx); // what is left of the slice
 
 
             if (slice->num_mbs + (int)sh->first_mb == slice->p_pic->num_mbs ||

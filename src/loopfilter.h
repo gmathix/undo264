@@ -64,7 +64,7 @@ static always_inline bool uses_l1(MbRefs *refs) {
 
 
 
-void deblock_slice(Picture *pic, SliceHeader *sh, Undo264Context *ctx);
+void deblock_rows_above(int mb_y, Undo264Context *ctx);
 
 
 

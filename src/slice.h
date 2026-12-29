@@ -67,6 +67,7 @@ typedef struct Slice {
 
     struct Picture *p_pic;
     int num_mbs;
+    int num_deblocked; // how many of them, from the first one, went through the deblocking filter
 
     int picNumL0Pred;
     int picNumL1Pred;
@@ -90,6 +91,7 @@ static always_inline void slice_free(Slice *slice) {
 
 static always_inline void slice_reset(Slice *slice) {
     slice->num_mbs = 0;
+    slice->num_deblocked = 0;
     slice->p_pic = NULL;
     slice->sh = NULL;
     slice->rplm_occured_l0 = false;

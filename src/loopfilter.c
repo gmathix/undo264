@@ -5,7 +5,9 @@
 
 
 
-/* Optimizations after commit 77263061 on branch perf-2 :
+/* Optimization history on branch perf-2
+ *
+ * Commit 77263061:
  * - The bS of the 32 edges of a macroblock are 2 masks : the blocks with coefficients (coded_blocks, shifted),
  *   and those with a different motion, that a new kernel compares 4 at a time (scalar version and SSE4).
  *   No more copies of the vectors, refs and coeffs in caches.
@@ -263,15 +265,25 @@ static void deblock_macroblock(Picture *pic, SliceHeader *sh, int mb_x, int mb_y
 }
 
 
-void deblock_slice(Picture *pic, SliceHeader *sh, Undo264Context *ctx) {
-    int mb_x = (int)sh->first_mb % ctx->mb_width;
-    int mb_y = (int)sh->first_mb / ctx->mb_width;
+void deblock_rows_above(int mb_y, Undo264Context *ctx) {
+    Slice *slice = ctx->current_slice;
+    SliceHeader *sh = ctx->curr_pic->sh;
+    if (!ctx->settings.deblock || sh->disable_deblocking_filter_idc == 1) return;
 
-    for (int i = 0; i < ctx->current_slice->num_mbs; i++) {
-        deblock_macroblock(pic, sh, mb_x, mb_y, ctx);
-        if (++mb_x == ctx->mb_width) {
-            mb_x = 0;
-            mb_y++;
+    int first = (int)sh->first_mb;
+    int end   = _min(first + slice->num_mbs, mb_y * ctx->mb_width);
+
+    int mbAddr = first + slice->num_deblocked;
+    if (mbAddr >= end) return;
+    slice->num_deblocked = end - first;
+
+    int x = mbAddr % ctx->mb_width;
+    int y = mbAddr / ctx->mb_width;
+    for (int i = mbAddr; i < end; i++) {
+        deblock_macroblock(ctx->curr_pic, sh, x, y, ctx);
+        if (++x == ctx->mb_width) {
+            x = 0;
+            y++;
         }
     }
 }

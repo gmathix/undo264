@@ -9,6 +9,7 @@
 #include "cavlc.h"
 #include "cabac.h"
 #include "util/predutil.h"
+#include "loopfilter.h"
 #include "picture_info.h"
 
 #undef CAFUNC
@@ -886,6 +887,7 @@ void CAFUNC(decode_slice,
 
 
     ctx->current_slice->num_mbs = 0;
+    ctx->current_slice->num_deblocked = 0;
     ctx->currMb->mbAddr = NO_MB_ADDR;
 
     int mbaff_frame_flag = sh->sps->mb_aff_flag;
@@ -948,6 +950,7 @@ void CAFUNC(decode_slice,
 
                     ctx->prevQPY = mb->QPY;
                     ctx->current_slice->num_mbs++;
+                    if (mb->mb_x == ctx->mb_width - 1) deblock_rows_above(mb->mb_y, ctx);
                 }
 
                 #if !CABAC
@@ -985,6 +988,7 @@ void CAFUNC(decode_slice,
 
 
             ctx->current_slice->num_mbs++;
+            if (mb->mb_x == ctx->mb_width - 1) deblock_rows_above(mb->mb_y, ctx);
         }
 
 
