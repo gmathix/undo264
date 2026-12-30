@@ -9,7 +9,6 @@
 
 
 #include "mb.h"
-#include "inter.h"
 #include "dsp_init.h"
 
 
@@ -60,11 +59,11 @@ void INTER_FUNC(fetch_ref_block_luma,
 
 void INTER_FUNC(inter_pred_single,
                 Macroblock *mb, int pos4x4, MotionVector mv, int list,
-                uint8_t *restrict scratch_buf, int16_t *restrict qpel_pass_buf, const Undo264Context *ctx) {
+                uint8_t *restrict scratch_buf, int16_t *restrict qpel_pass_buf, Weights *weights,
+                const Undo264Context *ctx) {
 
     Picture *currPic = mb->p_pic;
     Picture *refPic = dpb_get_ref(ctx, list, mv.ref_idx);
-    bool weighted = ctx->wpred.is_active;
 
     int yBase = mb->mb_y*16 + ((pos4x4>>2) << 2);
     int xBase = mb->mb_x*16 + ((pos4x4&3)  << 2);
@@ -82,13 +81,9 @@ void INTER_FUNC(inter_pred_single,
 
     ctx->dsp->qpel_func_arrays[BLOCK_TYPE][(yFrac << 2) | xFrac] (scratch_buf, dst, qpel_pass_buf, stride);
 
-    if (weighted) {
-        int logWD = ctx->wpred.logWD[0];
-        int w = ctx->wpred.weight[list][0];
-        int o = ctx->wpred.offset[list][0];
-
+    if (weights->active) {
         dst = &currPic->luma[yBase*stride + xBase];
-        ctx->dsp->weigh_single_funcs[BLOCK_TYPE](dst, stride, logWD, w, o);
+        ctx->dsp->weigh_single_funcs[BLOCK_TYPE](dst, stride, weights->logWD, weights->w[list], weights->o[list]);
     }
 }
 
@@ -96,12 +91,11 @@ void INTER_FUNC(inter_pred_single,
 void INTER_FUNC(inter_pred_bi,
                 Macroblock *mb, int pos4x4, MotionVector mvL0, MotionVector mvL1,
                 uint8_t *restrict scratch_buf, uint8_t *restrict temp_bi_buf, int16_t *restrict qpel_pass_buf,
-                const Undo264Context *ctx) {
+                Weights *weights, const Undo264Context *ctx) {
 
     Picture *currPic = mb->p_pic;
     Picture *picL0 = dpb_get_ref(ctx, L0, mvL0.ref_idx);
     Picture *picL1 = dpb_get_ref(ctx, L1, mvL1.ref_idx);
-    bool weighted = ctx->wpred.is_active;
 
     int yBase = mb->mb_y*16 + ((pos4x4>>2) << 2);
     int xBase = mb->mb_x*16 + ((pos4x4&3)  << 2);
@@ -126,16 +120,9 @@ void INTER_FUNC(inter_pred_bi,
 
 
 
-    int logWD = ctx->wpred.logWD[0];
-    int w0 = ctx->wpred.weight[L0][0];
-    int w1 = ctx->wpred.weight[L1][0];
-    int o0 = ctx->wpred.offset[L0][0];
-    int o1 = ctx->wpred.offset[L1][0];
-
-
     int stride = currPic->widthY;
     uint8_t *dst = &currPic->luma[yBase * stride + xBase];
-    if (!weighted) {
+    if (!weights->active) {
         for (int y = 0; y < HEIGHT; y++) {
             for (int x = 0; x < WIDTH; x++) {
                 dst[x] = (uint8_t) (((unsigned)temp_bi_buf[y*WIDTH + x] + (unsigned)temp_bi_buf[dimension + y*WIDTH + x] + 1) >> 1);
@@ -143,7 +130,8 @@ void INTER_FUNC(inter_pred_bi,
             dst += stride;
         }
     } else {
-        ctx->dsp->weigh_bi_funcs[BLOCK_TYPE](temp_bi_buf, dst, stride, logWD, w0, w1, o0, o1);
+        ctx->dsp->weigh_bi_funcs[BLOCK_TYPE](temp_bi_buf, dst, stride, weights->logWD, weights->w[L0], weights->w[L1],
+                                             weights->o[L0], weights->o[L1]);
     }
 }
 

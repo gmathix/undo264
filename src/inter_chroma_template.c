@@ -3,7 +3,6 @@
 //
 
 #include "mb.h"
-#include "inter.h"
 #include "dsp_init.h"
 
 
@@ -76,10 +75,9 @@ static always_inline void INTER_CHROMA_FUNC(derive_offsets,
 
 void INTER_CHROMA_FUNC(inter_pred_chroma_single,
                        Macroblock *mb, int pos4x4, MotionVector mv, int list,
-                       uint8_t *scratch_buf, const Undo264Context *ctx) {
+                       uint8_t *scratch_buf, Weights weights[3], const Undo264Context *ctx) {
     Picture *currPic = mb->p_pic;
     Picture *refPic  = dpb_get_ref(ctx, list, mv.ref_idx);
-    bool weighted = ctx->wpred.is_active;
 
     const int yBase = mb->mb_y*8 + ((pos4x4>>2) << 1);
     const int xBase = mb->mb_x*8 + ((pos4x4&3)  << 1);
@@ -100,21 +98,19 @@ void INTER_CHROMA_FUNC(inter_pred_chroma_single,
     ctx->dsp->chroma_interpolation_funcs[BLOCK_TYPE](scratch_buf, dstCr, stride, xFrac, yFrac);
 
 
-    if (weighted) {
-        ctx->dsp->weigh_single_funcs[BLOCK_TYPE](dstCb, stride, ctx->wpred.logWD[1], ctx->wpred.weight[list][1], ctx->wpred.offset[list][1]);
-        ctx->dsp->weigh_single_funcs[BLOCK_TYPE](dstCr, stride, ctx->wpred.logWD[2], ctx->wpred.weight[list][2], ctx->wpred.offset[list][2]);
-    }
+    Weights *wCb = &weights[1], *wCr = &weights[2];
+    if (wCb->active) ctx->dsp->weigh_single_funcs[BLOCK_TYPE](dstCb, stride, wCb->logWD, wCb->w[list], wCb->o[list]);
+    if (wCr->active) ctx->dsp->weigh_single_funcs[BLOCK_TYPE](dstCr, stride, wCr->logWD, wCr->w[list], wCr->o[list]);
 }
 
 
 void INTER_CHROMA_FUNC(inter_pred_chroma_bi,
                        Macroblock *mb, int pos4x4, MotionVector mvL0, MotionVector mvL1,
-                       uint8_t *scratch_buf, uint8_t *temp_bi_buf, const Undo264Context *ctx) {
+                       uint8_t *scratch_buf, uint8_t *temp_bi_buf, Weights weights[3], const Undo264Context *ctx) {
 
     Picture *currPic = mb->p_pic;
     Picture *ref0  = dpb_get_ref(ctx, L0, mvL0.ref_idx);
     Picture *ref1  = dpb_get_ref(ctx, L1, mvL1.ref_idx);
-    bool weighted = ctx->wpred.is_active;
 
     const int yBase = mb->mb_y*8 + ((pos4x4>>2) << 1);
     const int xBase = mb->mb_x*8 + ((pos4x4&3)  << 1);
@@ -123,6 +119,7 @@ void INTER_CHROMA_FUNC(inter_pred_chroma_bi,
     uint8_t *dstCb = &currPic->cb[yBase*stride + xBase];
     uint8_t *dstCr = &currPic->cr[yBase*stride + xBase];
 
+    Weights *wCb = &weights[1], *wCr = &weights[2];
 
     int yOffInt, xOffInt, yFrac, xFrac;
 
@@ -137,11 +134,10 @@ void INTER_CHROMA_FUNC(inter_pred_chroma_bi,
     INTER_CHROMA_FUNC(fetch_ref_block_chroma, ref1->cb, scratch_buf, ref1->widthC, ref1->heightC, yBase + yOffInt, xBase + xOffInt);
     ctx->dsp->chroma_interpolation_funcs[BLOCK_TYPE](scratch_buf, &temp_bi_buf[WIDTH*HEIGHT], WIDTH, xFrac, yFrac);
 
-    if (!weighted) {
+    if (!wCb->active) {
         INTER_CHROMA_FUNC(copy_from_temp_bi_buf, dstCb, temp_bi_buf, stride);
     } else {
-        ctx->dsp->weigh_bi_funcs[BLOCK_TYPE](temp_bi_buf, dstCb, stride, ctx->wpred.logWD[1], ctx->wpred.weight[L0][1], ctx->wpred.weight[L1][1],
-                                             ctx->wpred.offset[L0][1], ctx->wpred.offset[L1][1]);
+        ctx->dsp->weigh_bi_funcs[BLOCK_TYPE](temp_bi_buf, dstCb, stride, wCb->logWD, wCb->w[L0], wCb->w[L1], wCb->o[L0], wCb->o[L1]);
     }
 
 
@@ -154,10 +150,9 @@ void INTER_CHROMA_FUNC(inter_pred_chroma_bi,
     INTER_CHROMA_FUNC(fetch_ref_block_chroma, ref1->cr, scratch_buf, ref1->widthC, ref1->heightC, yBase + yOffInt, xBase + xOffInt);
     ctx->dsp->chroma_interpolation_funcs[BLOCK_TYPE](scratch_buf, &temp_bi_buf[WIDTH*HEIGHT], WIDTH, xFrac, yFrac);
 
-    if (!weighted) {
+    if (!wCr->active) {
         INTER_CHROMA_FUNC(copy_from_temp_bi_buf, dstCr, temp_bi_buf, stride);
     } else {
-        ctx->dsp->weigh_bi_funcs[BLOCK_TYPE](temp_bi_buf, dstCr, stride, ctx->wpred.logWD[2], ctx->wpred.weight[L0][2], ctx->wpred.weight[L1][2],
-                                             ctx->wpred.offset[L0][2], ctx->wpred.offset[L1][2]);
+        ctx->dsp->weigh_bi_funcs[BLOCK_TYPE](temp_bi_buf, dstCr, stride, wCr->logWD, wCr->w[L0], wCr->w[L1], wCr->o[L0], wCr->o[L1]);
     }
 }

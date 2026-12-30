@@ -7,7 +7,6 @@
 
 
 #include "cavlc.h"
-#include "inter.h"
 #include "intra.h"
 #include "mvpred.c"
 
@@ -311,6 +310,11 @@ void init_blk_off_tables(Undo264Context *ctx) {
 
 
 
+
+
+
+
+
 void decode_i_macroblock(Macroblock *mb, Slice *slice, Undo264Context *ctx) {
     int chroma_at = slice->sh->sps->chroma_format_idc;
 
@@ -375,22 +379,23 @@ static void predict_block(Macroblock *mb, int blk, int w, int h, bool chroma, Un
     uint8_t *scratch_buf_chroma = ctx->mc_scratch_buffers[(w * h) / 8 - 1];
     int16_t *qpel_pass_buf      = ctx->qpel_pass_buffers[w / 4 - 1];
 
+    Weights weights[3];
+    derive_pred_weights(weights, mv[L0].ref_idx, mv[L1].ref_idx, ctx);
+
     if (l0 && l1) {
         uint8_t *temp_bi_buf        = ctx->mc_temp_bi_buffers[(w * h) / 4 - 1];
         uint8_t *temp_bi_buf_chroma = ctx->mc_temp_bi_buffers[(w * h) / 8 - 1];
-        derive_pred_weights(mv[L0].ref_idx, mv[L1].ref_idx, true, true, ctx);
 
-        DISPATCH_PART_LUMA(inter_pred_bi, w, h, mb, blk, mv[L0], mv[L1], scratch_buf, temp_bi_buf, qpel_pass_buf, ctx);
+        DISPATCH_PART_LUMA(inter_pred_bi, w, h, mb, blk, mv[L0], mv[L1], scratch_buf, temp_bi_buf, qpel_pass_buf, weights, ctx);
         if (chroma) {
-            DISPATCH_PART_CHROMA(inter_pred_chroma_bi, w / 2, h / 2, mb, blk, mv[L0], mv[L1], scratch_buf_chroma, temp_bi_buf_chroma, ctx);
+            DISPATCH_PART_CHROMA(inter_pred_chroma_bi, w / 2, h / 2, mb, blk, mv[L0], mv[L1], scratch_buf_chroma, temp_bi_buf_chroma, weights, ctx);
         }
     } else {
         int list = l0 ? L0 : L1;
-        derive_pred_weights(mv[list].ref_idx, mv[list].ref_idx, l0, l1, ctx);
 
-        DISPATCH_PART_LUMA(inter_pred_single, w, h, mb, blk, mv[list], list, scratch_buf, qpel_pass_buf, ctx);
+        DISPATCH_PART_LUMA(inter_pred_single, w, h, mb, blk, mv[list], list, scratch_buf, qpel_pass_buf, weights, ctx);
         if (chroma) {
-            DISPATCH_PART_CHROMA(inter_pred_chroma_single, w / 2, h / 2, mb, blk, mv[list], list, scratch_buf_chroma, ctx);
+            DISPATCH_PART_CHROMA(inter_pred_chroma_single, w / 2, h / 2, mb, blk, mv[list], list, scratch_buf_chroma, weights, ctx);
         }
     }
 }

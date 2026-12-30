@@ -791,7 +791,7 @@ void ref_pic_list_modification(uint8_t type, bool mvc, Slice *slice, int maxFram
 }
 
 /* DistScaleFactor (8.4.1.2.3). pic0 and pic1 must not have the same POC */
-static int dist_scale_factor(const Picture *curr, const Picture *pic0, const Picture *pic1) {
+static int dist_scale_factor(Picture *curr, Picture *pic0, Picture *pic1) {
     int td = _clip3(-128, 127, pic1->poc - pic0->poc);
     int tb = _clip3(-128, 127, curr->poc - pic0->poc);
     int tx = (16384 + _abs(td / 2)) / td;
@@ -799,7 +799,7 @@ static int dist_scale_factor(const Picture *curr, const Picture *pic0, const Pic
 }
 
 /* the lists of a P or B slice are final: keeps what the macroblocks need of them */
-void setup_slice_refs(Undo264Context *ctx, const SliceHeader *sh) {
+void setup_slice_refs(Undo264Context *ctx, SliceHeader *sh) {
     DPB *dpb = ctx->dpb;
     for (int list = 0; list < 2; list++) {
         ctx->slice_refs.id[list][0] = 0;
@@ -820,6 +820,32 @@ void setup_slice_refs(Undo264Context *ctx, const SliceHeader *sh) {
             const Picture *pic0 = dpb->refs[L0][1+i], *pic1 = dpb->refs[L1][1+0];
             bool scaled = pic0 && pic1 && !pic_is_long_term_in(pic0, ctx->curr_pic->view_idx) && pic0->poc != pic1->poc;
             ctx->slice_refs.temporal_scale[i] = scaled ? dist_scale_factor(ctx->curr_pic, pic0, pic1) : 256;
+        }
+    }
+}
+
+/* 8.4.2.3.1 */
+static int implicit_weight_l1(Picture *currPic, Picture *pic0, Picture *pic1) {
+    if (!pic0 || !pic1 || pic0->poc == pic1->poc ||
+        pic_is_long_term_in(pic0, currPic->view_idx) || pic_is_long_term_in(pic1, currPic->view_idx)) return 32;
+
+    int w1 = dist_scale_factor(currPic, pic0, pic1) >> 2;
+    return w1 < -64 || w1 > 128 ? 32 : w1;
+}
+
+void setup_slice_weights(Undo264Context *ctx, SliceHeader *sh) {
+    PPS *pps = sh->pps;
+    bool b   = IS_B_SLICE(sh->slice_type);
+
+    ctx->wpred.mode = (b ? pps->weighted_bipred_idc == 1 : pps->weighted_pred_flag) ? WEIGHTS_EXPLICIT
+                    : b && pps->weighted_bipred_idc == 2                            ? WEIGHTS_IMPLICIT
+                    : WEIGHTS_NONE;
+
+    if (ctx->wpred.mode == WEIGHTS_IMPLICIT) {
+        for (unsigned i = 0; i <= sh->num_ref_idx_l0_active_minus1; i++) {
+            for (unsigned j = 0; j <= sh->num_ref_idx_l1_active_minus1; j++) {
+                ctx->wpred.implicit_w1[i][j] = implicit_weight_l1(ctx->curr_pic, ctx->dpb->refs[L0][1+i], ctx->dpb->refs[L1][1+j]);
+            }
         }
     }
 }

@@ -172,7 +172,37 @@ typedef struct Macroblock {
 } Macroblock ;
 
 
+typedef struct {
+    bool active;
+    int  logWD;
+    int  w[2];
+    int  o[2];
+} Weights ;
 
+
+static always_inline void derive_pred_weights(Weights weights[3], int refL0, int refL1, Undo264Context *ctx) {
+    int mode = ctx->wpred.mode;
+
+    if (mode == WEIGHTS_EXPLICIT) {
+        for (int c = 0; c < 3; c++) {
+            Weights *p = &weights[c];
+            p->logWD  = ctx->wpred.logWD[c];
+            p->active = false;
+            int ref_idx[2] = {refL0, refL1};
+            for (int list = 0; list < 2; list++) {
+                if (ref_idx[list] < 0) continue;
+                p->w[list] = ctx->wpred.weight[list][ref_idx[list]][c];
+                p->o[list] = ctx->wpred.offset[list][ref_idx[list]][c];
+                p->active |= p->w[list] != 1 << p->logWD || p->o[list] != 0;
+            }
+        }
+    } else if (mode == WEIGHTS_IMPLICIT && refL0 >= 0 && refL1 >= 0) {
+        const int w1 = ctx->wpred.implicit_w1[refL0][refL1];
+        for (int c = 0; c < 3; c++) weights[c] = (Weights) { .active = w1 != 32, .logWD = 5, .w = {64 - w1, w1} };
+    } else {
+        for (int c = 0; c < 3; c++) weights[c].active = false;
+    }
+}
 
 
 typedef struct Neighbor {

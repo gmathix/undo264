@@ -132,7 +132,8 @@ void store_picture(DPB *dpb, Picture *pic);
 
 void init_ref_pic_lists(DPB *dpb, struct SliceHeader *sh);
 void ref_pic_list_modification(uint8_t type, bool mvc, struct Slice *slice, int maxFrameNum, int *maxLtIdx, Undo264Context *ctx);
-void setup_slice_refs(Undo264Context *ctx, const struct SliceHeader *sh);
+void setup_slice_refs(Undo264Context *ctx, struct SliceHeader *sh);
+void setup_slice_weights(Undo264Context *ctx, struct SliceHeader *sh);
 void dec_ref_pic_marking(DPB *dpb, struct Slice *slice, BitReader *br);
 
 void dpb_init(DPB *dpb, SPS *sps);

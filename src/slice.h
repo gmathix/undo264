@@ -106,67 +106,33 @@ static always_inline void pred_weight_table(uint8_t type, SliceHeader *sh, Undo2
     SPS *sps = sh->sps;
 
 
-    ctx->wpred.luma_log2_weight_denom = read_ue(br);
-    ctx->wpred.chroma_log2_weight_denom = sps->chroma_format_idc != 0 ? read_ue(br) : 0;
-    DEC_CHECK(ctx, ctx->wpred.luma_log2_weight_denom <= 7 && ctx->wpred.chroma_log2_weight_denom <= 7, UNDO264_ERR_BITSTREAM,
-        "log2_weight_denom out of range (0-7): luma %u, chroma %u", ctx->wpred.luma_log2_weight_denom, ctx->wpred.chroma_log2_weight_denom);
+    bool chroma = sps->chroma_format_idc != 0;
+    unsigned luma_log2_weight_denom   = read_ue(br);
+    unsigned chroma_log2_weight_denom = chroma ? read_ue(br) : 0;
+    DEC_CHECK(ctx, luma_log2_weight_denom <= 7 && chroma_log2_weight_denom <= 7, UNDO264_ERR_BITSTREAM,
+        "log2_weight_denom out of range (0-7): luma %u, chroma %u", luma_log2_weight_denom, chroma_log2_weight_denom);
 
-    int luma_weight_l0_flag;
-    int chroma_weight_l0_flag;
+    int *logWD = ctx->wpred.logWD;
+    logWD[0] = (int)luma_log2_weight_denom;
+    logWD[1] = logWD[2] = (int)chroma_log2_weight_denom;
 
-    for (unsigned i = 0; i < sh->num_ref_idx_l0_active_minus1+1; i++) {
-        luma_weight_l0_flag = read_u(br, 1);
-        if (luma_weight_l0_flag) {
-            ctx->wpred.luma_weight[L0][i] = read_se(br);
-            ctx->wpred.luma_offset[L0][i] = read_se(br);
-        } else {
-            ctx->wpred.luma_weight[L0][i] = 1 << ctx->wpred.luma_log2_weight_denom;
-            ctx->wpred.luma_offset[L0][i] = 0;
-        }
-
-        if (sps->chroma_format_idc != 0) {
-            chroma_weight_l0_flag = read_u(br, 1);
-            if (chroma_weight_l0_flag) {
-                for (int j = 0; j < 2; j++) {
-                    ctx->wpred.chroma_weight[L0][i][j] = read_se(br);
-                    ctx->wpred.chroma_offset[L0][i][j] = read_se(br);
-                }
-            } else {
-                for (int j = 0; j < 2; j++) {
-                    ctx->wpred.chroma_weight[L0][i][j] = 1 << ctx->wpred.chroma_log2_weight_denom;
-                    ctx->wpred.chroma_offset[L0][i][j] = 0;
-                }
-            }
-        }
-    }
-
-
-    int luma_weight_l1_flag;
-    int chroma_weight_l1_flag;
-
-    if (type%5 == 1) {
-        for (unsigned i = 0; i < sh->num_ref_idx_l1_active_minus1+1; i++) {
-            luma_weight_l1_flag = read_u(br, 1);
-            if (luma_weight_l1_flag) {
-                ctx->wpred.luma_weight[L1][i] = read_se(br);
-                ctx->wpred.luma_offset[L1][i] = read_se(br);
-            } else {
-                ctx->wpred.luma_weight[L1][i] = 1 << ctx->wpred.luma_log2_weight_denom;
-                ctx->wpred.luma_offset[L1][i] = 0;
+    for (int list = L0; list <= (type%5 == 1 ? L1 : L0); list++) {
+        unsigned size = (list == L0 ? sh->num_ref_idx_l0_active_minus1 : sh->num_ref_idx_l1_active_minus1) + 1;
+        for (unsigned i = 0; i < size; i++) {
+            int *weight = ctx->wpred.weight[list][i], *offset = ctx->wpred.offset[list][i];
+            for (int c = 0; c < 3; c++) {
+                weight[c] = 1 << logWD[c];
+                offset[c] = 0;
             }
 
-            if (sps->chroma_format_idc != 0) {
-                chroma_weight_l1_flag = read_u(br, 1);
-                if (chroma_weight_l1_flag) {
-                    for (int j = 0; j < 2; j++) {
-                        ctx->wpred.chroma_weight[L1][i][j] = read_se(br);
-                        ctx->wpred.chroma_offset[L1][i][j] = read_se(br);
-                    }
-                } else {
-                    for (int j = 0; j < 2; j++) {
-                        ctx->wpred.chroma_weight[L1][i][j] = 1 << ctx->wpred.chroma_log2_weight_denom;
-                        ctx->wpred.chroma_offset[L1][i][j] = 0;
-                    }
+            if (read_u(br, 1)) { // luma_weight_lX_flag
+                weight[0] = read_se(br);
+                offset[0] = read_se(br);
+            }
+            if (chroma && read_u(br, 1)) { // chroma_weight_lX_flag
+                for (int c = 1; c < 3; c++) {
+                    weight[c] = read_se(br);
+                    offset[c] = read_se(br);
                 }
             }
         }
@@ -178,14 +144,14 @@ static inline void log_pred_weight_table(const SliceHeader *sh, const Undo264Con
     bool chroma = sh->sps->chroma_format_idc != 0;
 
     LOG_DEBUG(ctx, "  explicit weights (weight/offset): log2 denominator %u luma, %u chroma",
-        ctx->wpred.luma_log2_weight_denom, chroma ? ctx->wpred.chroma_log2_weight_denom : 0);
+        ctx->wpred.logWD[0], ctx->wpred.logWD[1]);
     for (int list = L0; list <= (IS_B_SLICE(sh->slice_type) ? L1 : L0); list++) {
         unsigned size = (list == L0 ? sh->num_ref_idx_l0_active_minus1 : sh->num_ref_idx_l1_active_minus1) + 1;
         for (unsigned i = 0; i < size; i++) {
             LogLine line = {0};
-            log_line_add(&line, "Y %d/%d", ctx->wpred.luma_weight[list][i], ctx->wpred.luma_offset[list][i]);
+            log_line_add(&line, "Y %d/%d", ctx->wpred.weight[list][i][0], ctx->wpred.offset[list][i][0]);
             for (int c = 0; c < 2 && chroma; c++) {
-                log_line_add(&line, ", %s %d/%d", c ? "Cr" : "Cb", ctx->wpred.chroma_weight[list][i][c], ctx->wpred.chroma_offset[list][i][c]);
+                log_line_add(&line, ", %s %d/%d", c ? "Cr" : "Cb", ctx->wpred.weight[list][i][1+c], ctx->wpred.offset[list][i][1+c]);
             }
             LOG_DEBUG(ctx, "    L%d refIdx %u: %s", list, i, line.text);
         }

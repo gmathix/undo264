@@ -103,20 +103,17 @@ typedef struct Undo264Context {
 
 
 
-    /* weighted prediction variables */
+    /* weighted prediction of the current slice, set up by setup_slice_weights() */
     struct {
-        bool is_active; // implicitMode == 1 || explicitMode == 1
-        int logWD[3];
-        int weight[2][3];
-        int offset[2][3];
+        enum { WEIGHTS_NONE, WEIGHTS_EXPLICIT, WEIGHTS_IMPLICIT } mode;
 
-        /* parsing */
-        unsigned luma_log2_weight_denom;
-        unsigned chroma_log2_weight_denom;
-        int luma_weight[2][MAX_NUM_REF_PICTURES];
-        int luma_offset[2][MAX_NUM_REF_PICTURES];
-        int chroma_weight[2][MAX_NUM_REF_PICTURES][2];
-        int chroma_offset[2][MAX_NUM_REF_PICTURES][2];
+        // explicit
+        int logWD[3];
+        int weight[2][MAX_NUM_REF_PICTURES][3];
+        int offset[2][MAX_NUM_REF_PICTURES][3];
+
+        // implicit
+        int16_t implicit_w1[MAX_NUM_REF_PICTURES][MAX_NUM_REF_PICTURES];
     } wpred ;
 
 
