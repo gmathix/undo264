@@ -10,6 +10,24 @@
 #include "util/expgolomb.h"
 #include "util/mbutil.h"
 
+
+/* Optimization history on branch perf-2
+ *
+ * Commit be1e39ac:
+ * - The VLC tables are read in two steps of 8 bits at most, with 2 bytes per entry (coeff_token had two arrays
+ *   128kb per nC range), read at an index whose low bits are the next codes : about every read was out of the L1 cache
+ * - The numbers of coeffs that nC is predicted from are in a small grid, filled once per macroblock with those of the neighbors
+ * - level_prefix is found with a count of leading zeros, and its suffix comes from the same 32 bits
+ * - The coeffs go from the bitstream to their place, interleaved for the 8x8 transform ; there were arrays
+ *   for the levels and the runs, then a copy
+ * - read_residual() is not shared between CABAC and CAVLC anymore, as they had little in common
+ * - too many coeffs for the blocks, or runs longer than the zeros that are left, are errors: they wrote out of the block
+ *
+ *
+ */
+
+
+
 /* Table 9-5 */
 const uint16_t coeff_token_lengths[4][62]={
     {
