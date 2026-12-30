@@ -74,7 +74,7 @@ const uint16_t coeff_token_bits[4][62]={
 
 
 
-const uint16_t total_coeffs[62] = {
+static const uint8_t total_coeffs[62] = {
      0, 1, 1, 2, 2, 2, 3, 3,
      3, 3, 4, 4, 4, 4, 5, 5,
      5, 5, 6, 6, 6, 6, 7, 7,
@@ -84,7 +84,7 @@ const uint16_t total_coeffs[62] = {
     13,13,14,14,14,14,15,15,
     15,15,16,16,16,16,
 };
-const uint16_t trailing_ones[62] = {
+static const uint8_t trailing_ones[62] = {
     0,0,1,0,1,2,0,1,2,3,
     0,1,2,3,0,1,2,3,0,1,
     2,3,0,1,2,3,0,1,2,3,
@@ -211,8 +211,8 @@ const uint16_t run_before_bits[7][15]={
     {7,6,5,4,3,2,1,1,1,1,1,1,1,1,1},
 };
 
-const uint8_t nc_to_index[19] = {
-    0,0,0,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3,3
+static const uint8_t nc_to_index[17] = {
+    0,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3,3
 };
 
 
@@ -238,232 +238,112 @@ void free_cavlc_ctx(CavlcContext *cavlc) {
     free(cavlc);
 }
 
+#define BUILD_VLCS(vlc, table) do {                                                                       \
+        int num = sizeof(table ## _lengths) / sizeof(table ## _lengths[0]);                         \
+        int size = sizeof(table ## _lengths[0]) / sizeof(table ## _lengths[0][0]);                  \
+        init_multi_vlc(vlc, num, ctx);                                                                    \
+        for (int i = 0; i < num; i++) {                                                                   \
+            build_vlc(&(vlc)->tables[i], table ## _lengths[i], table ## _bits[i], size, ctx);             \
+        }                                                                                                 \
+    } while (0)
+
 void cavlc_init(Undo264Context *ctx, CavlcContext *cavlc) {
-    cavlc->coeff_token_vlc = make_mutli_vlc(4, ctx);
-    for (int i = 0; i < 4; i++) {
-        set_vlc_table(&cavlc->coeff_token_vlc, i,
-            coeff_token_lengths[i], coeff_token_bits[i],
-            62, MAX_COEFF_TOKEN_BITS, ctx);
-    }
+    BUILD_VLCS(&cavlc->coeff_token_vlc, coeff_token);
+    BUILD_VLCS(&cavlc->total_zeros_vlc, total_zeros);
+    BUILD_VLCS(&cavlc->total_zeros_cr420_vlc, total_zeros_cr420);
+    BUILD_VLCS(&cavlc->total_zeros_cr422_vlc, total_zeros_cr422);
+    BUILD_VLCS(&cavlc->run_before_vlc, run_before);
 
-
-    cavlc->total_zeros_vlc = make_mutli_vlc(15, ctx);
-    for (int i = 0; i < 15; i++) {
-        set_vlc_table(&cavlc->total_zeros_vlc, i,
-            total_zeros_lengths[i], total_zeros_bits[i],
-            16, MAX_TOTAL_ZEROS_BITS, ctx);
-    }
-
-    cavlc->total_zeros_cr420_vlc = make_mutli_vlc(3, ctx);
-    for (int i = 0; i < 3; i++) {
-        set_vlc_table(&cavlc->total_zeros_cr420_vlc, i,
-            total_zeros_cr420_lengths[i], total_zeros_cr420_bits[i],
-            4, MAX_TOTAL_ZEROS_BITS, ctx);
-    }
-
-    cavlc->total_zeros_cr422_vlc = make_mutli_vlc(7, ctx);
-    for (int i = 0; i < 7; i++) {
-        set_vlc_table(&cavlc->total_zeros_cr422_vlc, i,
-            total_zeros_cr422_lengths[i], total_zeros_cr422_bits[i],
-            8, MAX_TOTAL_ZEROS_BITS, ctx);
-    }
-
-    cavlc->coeff_token_cr420_vlc = make_mutli_vlc(1, ctx);
-    set_vlc_table(&cavlc->coeff_token_cr420_vlc, 0,
-        coeff_token_cr420_lengths, coeff_token_cr420_bits,
-        14, MAX_COEFF_TOKEN_BITS, ctx);
-
-    cavlc->coeff_token_cr422_vlc = make_mutli_vlc(1, ctx);
-    set_vlc_table(&cavlc->coeff_token_cr422_vlc, 0,
-        coeff_token_cr422_lengths, coeff_token_cr422_bits,
-        30, MAX_COEFF_TOKEN_BITS, ctx);
-
-    cavlc->run_before_vlc = make_mutli_vlc(7, ctx);
-    for (int i = 0; i < 7; i++) {
-        set_vlc_table(&cavlc->run_before_vlc, i,
-            run_before_lengths[i], run_before_bits[i],
-            15, MAX_RUN_BEFORE_BITS, ctx);
-    }
-
-    cavlc->nc_to_table[0] = &cavlc->coeff_token_cr422_vlc;
-    cavlc->nc_to_table[1] = &cavlc->coeff_token_cr420_vlc;
-    for (int i = 2; i < 19; i++) cavlc->nc_to_table[i] = &cavlc->coeff_token_vlc;
+    init_multi_vlc(&cavlc->coeff_token_cr420_vlc, 1, ctx);
+    init_multi_vlc(&cavlc->coeff_token_cr422_vlc, 1, ctx);
+    build_vlc(&cavlc->coeff_token_cr420_vlc.tables[0], coeff_token_cr420_lengths, coeff_token_cr420_bits, 14, ctx);
+    build_vlc(&cavlc->coeff_token_cr422_vlc.tables[0], coeff_token_cr422_lengths, coeff_token_cr422_bits, 30, ctx);
 
     cavlc->vlc_initialized = 1;
 }
 
-/* 7.3.5.3.2 */
-void residual_block_cavlc(Macroblock *mb, int blkIdx, int iCbCr, int bt, int16_t *coeffLevel,
-                          int startIdx, int endIdx, int maxNumCoeff, bool isLuma,
-    SliceHeader *sh, Undo264Context *ctx) {
 
-    CavlcContext *cavlc = ctx->cavlc;
-
-    memset(coeffLevel, 0, maxNumCoeff * sizeof(int16_t));
-
-
-    int totalCoeff;
-    int trailingOnes;
-    int nC;
-    coeff_token(mb, blkIdx, iCbCr, bt, isLuma, &totalCoeff, &trailingOnes, &nC, sh, ctx);
-
-    if (totalCoeff > 0) {
-        if (bt == LUMA_LEVEL_4x4 || bt == LUMA_INTRA_16x16_AC_LEVEL) mb->meta->coded_blocks |= CODED_LUMA(blkIdx);
-
-        parse_level(cavlc->level_val, totalCoeff, trailingOnes, ctx);
-
-        parse_run(cavlc->run_val, totalCoeff, maxNumCoeff, startIdx, endIdx, ctx);
-
-        reconstruct(cavlc->level_val, cavlc->run_val, coeffLevel, startIdx, totalCoeff);
-    }
-}
-
-
-void coeff_token(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, bool isLuma,
-                 int *totalCoeff, int *trailingOnes, int *nC,
-                 SliceHeader *sh, const Undo264Context *ctx) {
-    CavlcContext *cavlc = ctx->cavlc;
-
-    if (blockType == CHROMA_DC_LEVEL) *nC = sh->sps->chroma_format_idc * -1;
-
-    int nA = 0, nB = 0;
-    Neighbors n = isLuma
-        ? derive_neighbors_4x4(mb, blkIdx, ctx)
-        : derive_neighbors_2x2(mb, blkIdx, ctx);
-
-    int tc_table_off = (!isLuma)*16 + iCbCr*4;
-
-    if (n.a.av) {
-        int mbTypeA = ctx->curr_pic->mb_types[mb->mbAddr + n.a.mb_off];
-        if (IS_SKIP(mbTypeA)) nA = 0;
-        else if (IS_PCM(mbTypeA)) nA = 16;
-        else nA = ctx->total_coeffs[mb->mbAddr + n.a.mb_off][tc_table_off + n.a.idx];
-    }
-    if (n.b.av) {
-        int mbTypeB = ctx->curr_pic->mb_types[mb->mbAddr + n.b.mb_off];
-        if (IS_SKIP(mbTypeB)) nB = 0;
-        else if (IS_PCM(mbTypeB)) nB = 16;
-        else nB = ctx->total_coeffs[mb->mbAddr + n.b.mb_off][tc_table_off + n.b.idx];
-    }
-
-
-    if (blockType != CHROMA_DC_LEVEL) {
-        if (n.a.av && n.b.av)  *nC = (nA+nB+1)>>1;
-        else *nC = n.a.av*nA + n.b.av * nB;
-    }
-
-    int sym = get_vlc(cavlc->nc_to_table[*nC + 2], nc_to_index[*nC + 2], ctx->br);
-
-    *totalCoeff = total_coeffs[sym];
-    *trailingOnes = trailing_ones[sym];
-
-
-    /* luma 16x16 DC doesn't store totalCoeff */
-    if (blockType != LUMA_INTRA_16x16_DC_LEVEL) {
-        ctx->total_coeffs[mb->mbAddr][tc_table_off + blkIdx] = *totalCoeff;
-    }
-}
-
-
-/* 7.3.5.3.2 */
-void parse_level(int16_t levelVal[], int totalCoeff, int trailingOnes, const Undo264Context *ctx) {
+/* 9.2.2 */
+static always_inline void read_levels(int16_t level[16], int total, int ones, Undo264Context *ctx) {
     BitReader *br = ctx->br;
 
-
-
-    int suffixLength = totalCoeff > 10 && trailingOnes < 3 ? 1 : 0;
-
-    for (int i = 0; i < totalCoeff; i++) {
-        if (i < trailingOnes) {
-
-            unsigned sign_bit = read_u(br, 1);
-            levelVal[i] = 1 - 2*sign_bit;
-
-        } else {
-            /* 1 */
-            int leadingZeroBits = -1;
-            for (uint32_t b = 0; !b; leadingZeroBits++)
-                b = read_u(br, 1);
-            uint16_t level_prefix = leadingZeroBits;
-
-            /* 2 */
-            uint16_t suffix_size;
-            if (level_prefix == 14 && suffixLength == 0)  suffix_size = 4;
-            else if (level_prefix >= 15)                  suffix_size = level_prefix - 3;
-            else                                          suffix_size = suffixLength;
-
-            /* 3 */
-            uint16_t level_suffix;
-            if (suffix_size > 0)  level_suffix = read_u(br, suffix_size);
-            else                  level_suffix = 0;
-
-            /* 4 */
-            uint16_t levelCode = (_min(15, level_prefix) << suffixLength) + level_suffix;
-
-            /* 5 */
-            if (level_prefix >= 15 && suffixLength == 0) levelCode += 15;
-            /* 6 */
-            if (level_prefix >= 16) levelCode += (1 << (level_prefix - 3)) - 4096;
-            /* 7 */
-            if (i == trailingOnes && trailingOnes < 3) levelCode += 2;
-
-            /* 8 */
-            if (levelCode % 2 == 0) levelVal[i] = (levelCode+2) >> 1;
-            else    levelVal[i] = (-(int16_t)levelCode-1) >> 1;
-
-
-            /* 9 */
-            if (suffixLength == 0) suffixLength = 1;
-
-            /* 10 */
-            if (_abs(levelVal[i]) > (3 << (suffixLength - 1)) && suffixLength < 6) suffixLength += 1;
-        }
+    uint32_t bits = bitreader_next32(br);
+    for (int i = 0; i < ones; i++) {
+        level[i] = (int16_t)(1 - 2 * (int)(bits >> 31));
+        bits <<= 1;
     }
+    bitreader_skip_bits(br, ones);
 
+    int suffix_length = total > 10 && ones < 3 ? 1 : 0;
+    for (int i = ones; i < total; i++) {
+        bits = bitreader_next32(br);
+        DEC_CHECK(ctx, bits != 0, UNDO264_ERR_BITSTREAM, "level_prefix is too long, or past the end of the data");
+        int prefix = __builtin_clz(bits);
+
+        int suffix_size = suffix_length;
+        if (prefix == 14 && suffix_length == 0) suffix_size = 4;
+        else if (prefix >= 15)                  suffix_size = prefix - 3;
+
+        unsigned suffix = 0;
+        if (prefix <= 15) {
+            if (suffix_size > 0) suffix = bits << (prefix + 1) >> (32 - suffix_size);
+            bitreader_skip_bits(br, prefix + 1 + suffix_size);
+        } else {
+            bitreader_skip_bits(br, prefix + 1);
+            suffix = bitreader_read_bits(br, suffix_size);
+        }
+
+        int code = (_min(15, prefix) << suffix_length) + (int)suffix;
+        if (prefix >= 15 && suffix_length == 0) code += 15;
+        if (prefix >= 16)                       code += (1 << (prefix - 3)) - 4096;
+        if (i == ones && ones < 3)              code += 2;
+
+        int abs_level = (code + 2) >> 1;
+        level[i] = (int16_t)(code & 1 ? -abs_level : abs_level);
+
+        if (suffix_length == 0) suffix_length = 1;
+        if (abs_level > 3 << (suffix_length - 1) && suffix_length < 6) suffix_length++;
+    }
 }
 
-
-void parse_run(int16_t runVal[], int totalCoeff, int maxNumCoeff, int startIdx, int endIdx, const Undo264Context *ctx) {
+/* 7.3.5.3.2 */
+int residual_block_cavlc(int16_t *coeffs, int step, int max_coeffs, int nC, Undo264Context *ctx) {
+    CavlcContext *cavlc = ctx->cavlc;
     BitReader *br = ctx->br;
 
-    CavlcContext *cavlc = ctx->cavlc;
+    VLCTable *token_vlc = nC >= 0  ? &cavlc->coeff_token_vlc.tables[nc_to_index[nC]]
+                              : nC == -1 ? &cavlc->coeff_token_cr420_vlc.tables[0]
+                              :            &cavlc->coeff_token_cr422_vlc.tables[0];
+    int token = read_vlc(token_vlc, br);
+    int total = total_coeffs[token];
+    if (total == 0) return 0;
 
-    int16_t zerosLeft;
+    DEC_CHECK(ctx, total <= max_coeffs && bitreader_bits_remaining(br) > 0, UNDO264_ERR_BITSTREAM,
+        "%d coefficients in a block of %d, %zu bits left", total, max_coeffs, bitreader_bits_remaining(br));
 
-    if (totalCoeff < endIdx - startIdx + 1) {
-        MultiVLC table;
-        if (maxNumCoeff <= 8) {
-            if (maxNumCoeff == 4) {
-                table = cavlc->total_zeros_cr420_vlc;
-            } else {
-                table = cavlc->total_zeros_cr422_vlc;
-            }
-        } else {
-            table = cavlc->total_zeros_vlc;
+    int16_t level[16];
+    read_levels(level, total, trailing_ones[token], ctx);
+
+    int zeros_left = 0;
+    if (total < max_coeffs) {
+        MultiVLC *zeros_vlc = max_coeffs > 8 ? &cavlc->total_zeros_vlc
+                                  : max_coeffs > 4 ? &cavlc->total_zeros_cr422_vlc : &cavlc->total_zeros_cr420_vlc;
+        zeros_left = read_vlc(&zeros_vlc->tables[total-1], br);
+    }
+
+    // from the last coeff which comes first
+    int pos = total - 1 + zeros_left;
+    DEC_CHECK(ctx, pos < max_coeffs, UNDO264_ERR_BITSTREAM, "coefficient %d in a block of %d", pos, max_coeffs);
+    coeffs[pos * step] = level[0];
+    for (int i = 1; i < total; i++) {
+        if (zeros_left > 0) {
+            int run = read_vlc(&cavlc->run_before_vlc.tables[_min(zeros_left, 7) - 1], br);
+            DEC_CHECK(ctx, run <= zeros_left, UNDO264_ERR_BITSTREAM, "run_before is too long: %d of %d zeros", run, zeros_left);
+            zeros_left -= run;
+            pos -= run;
         }
-        zerosLeft = (int16_t)get_vlc(&table, totalCoeff-1, br);
-    } else {
-        zerosLeft = 0;
+        coeffs[--pos * step] = level[i];
     }
 
-    for (int i = 0; i < totalCoeff-1; i++) {
-        if (zerosLeft > 0) {
-            int idx = zerosLeft > 6 ? 6 : zerosLeft-1;
-            uint16_t run_before = get_vlc(&cavlc->run_before_vlc, idx, br);
-            runVal[i] = (int16_t)run_before;
-        } else {
-            runVal[i] = 0;
-        }
-        zerosLeft -= runVal[i];
-    }
-    runVal[totalCoeff-1] = zerosLeft;
-}
-
-
-void reconstruct(const int16_t levelVal[], const int16_t runVal[], int16_t coeffLevel[], int startIdx, int totalCoeff) {
-    int coeffNum = -1;
-    for (int i = totalCoeff-1; i >= 0; i--) {
-        coeffNum += runVal[i] + 1;
-        coeffLevel[startIdx + coeffNum] = levelVal[i];
-    }
+    return total;
 }

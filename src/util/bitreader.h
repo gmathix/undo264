@@ -92,6 +92,10 @@ static always_inline uint32_t bitreader_peek_bits(BitReader *br, size_t n) {
 }
 
 
+static always_inline uint32_t bitreader_next32(BitReader *br) {
+    return (uint32_t)(br->bits_cache << br->cache_pos >> 32);
+}
+
 static always_inline void bitreader_skip_bits(BitReader *br, size_t n) {
     if (n == 0) return;
 

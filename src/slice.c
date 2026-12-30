@@ -29,100 +29,140 @@
 
 
 
+/* The blocks that have no coefficients are only cleared where the transform reads them: Intra16x16 and chroma */
+#if CABAC
+
 /* 7.3.5.3.1 */
-void CAFUNC(read_residual_luma,
-    Macroblock *mb, int type, int t_8x8_flag, int cbp_luma,
-    int startIdx, int endIdx,
-    SliceHeader *sh, Undo264Context *ctx) {
+static void read_residual_luma_cabac(Macroblock *mb, int type, int cbp_luma, SliceHeader *sh, Undo264Context *ctx) {
+    MacroblockResiduals *res = &mb->residuals;
 
-
-    if (startIdx == 0 && IS_INTRA16x16(type)) {
-        CACALL(residual_block, mb, 0, 0, LUMA_INTRA_16x16_DC_LEVEL, mb->residuals.luma_16x16_DC, 0, 15, 16, true, sh, ctx);
+    if (IS_INTRA16x16(type)) {
+        residual_block_cabac(mb, 0, 0, LUMA_INTRA_16x16_DC_LEVEL, res->luma_16x16_DC, 0, 15, 16, true, sh, ctx);
     }
 
     for (int i8x8 = 0; i8x8 < 4; i8x8++) {
-        if (!t_8x8_flag || !sh->pps->cabac_flag) {
-            for (int i4x4 = 0; i4x4 < 4; i4x4++) {
-                int blkIdx = map_4x4[i8x8*4+i4x4];
-                if (cbp_luma & (1 << i8x8)) {
-                    if (IS_INTRA16x16(type)) {
-                        CACALL(residual_block, mb, blkIdx, 0, LUMA_INTRA_16x16_AC_LEVEL, mb->residuals.luma_16x16_AC[blkIdx],
-                                _max(0, startIdx - 1), endIdx - 1, 15, true, sh, ctx);
-                    } else {
-                        CACALL(residual_block, mb, blkIdx, 0, LUMA_LEVEL_4x4, mb->residuals.luma_4x4_coeffs[blkIdx],
-                                startIdx, endIdx, 16, true, sh, ctx);
-                    }
+        const bool coded = cbp_luma & (1 << i8x8);
+
+        if (mb->t_8x8_flag) {
+            if (coded) residual_block_cabac(mb, i8x8, 0, LUMA_LEVEL_8x8, res->luma_8x8_coeffs[i8x8], 0, 63, 64, true, sh, ctx);
+            continue;
+        }
+        for (int i4x4 = 0; i4x4 < 4; i4x4++) {
+            const int blk = map_4x4[i8x8*4 + i4x4];
+            if (!coded) {
+                if (IS_INTRA16x16(type)) memset(res->luma_16x16_AC[blk], 0, sizeof(res->luma_16x16_AC[blk]));
+            } else if (IS_INTRA16x16(type)) {
+                residual_block_cabac(mb, blk, 0, LUMA_INTRA_16x16_AC_LEVEL, res->luma_16x16_AC[blk], 0, 14, 15, true, sh, ctx);
+            } else {
+                residual_block_cabac(mb, blk, 0, LUMA_LEVEL_4x4, res->luma_4x4_coeffs[blk], 0, 15, 16, true, sh, ctx);
+            }
+        }
+    }
+}
+
+/* 7.3.5.3. 4:2:0 or monochrome */
+static void read_residual_cabac(Macroblock *mb, int type, int cbp_luma, int cbp_chroma, SliceHeader *sh, Undo264Context *ctx) {
+    MacroblockResiduals *res = &mb->residuals;
+
+    read_residual_luma_cabac(mb, type, cbp_luma, sh, ctx);
+    if (sh->sps->chroma_format_idc == 0) return;
+
+    for (int c = 0; c < 2 && cbp_chroma; c++) {
+        residual_block_cabac(mb, 0, c, CHROMA_DC_LEVEL, res->chroma_DC[c], 0, 3, 4, false, sh, ctx);
+    }
+    if (cbp_chroma == 1) memset(res->chroma_AC, 0, sizeof(res->chroma_AC));
+    if (!(cbp_chroma & 2)) return;
+
+    for (int c = 0; c < 2; c++) {
+        for (int blk = 0; blk < 4; blk++) {
+            residual_block_cabac(mb, blk, c, CHROMA_AC_LEVEL, res->chroma_AC[c][blk], 0, 14, 15, false, sh, ctx);
+        }
+    }
+}
+
+#else
+
+/* Puts the number of coefficients of the neighbours around a grid of w x w blocks. The ones of a macroblock are at the same
+ * place in the two others: `counts` points at those of this macroblock, for the plane */
+static always_inline void read_neighbor_counts(uint8_t grid[GRID_SIZE], const uint8_t (*counts)[24], int offset, int w,
+                                               const Macroblock *mb, const Undo264Context *ctx) {
+    for (int i = 0; i < w; i++) {
+        grid[1 + i]                 = mb->has_mb_b ? counts[-ctx->mb_width][offset + (w-1)*w + i] : COEFFS_UNAVAILABLE;
+        grid[(1 + i) * GRID_STRIDE] = mb->has_mb_a ? counts[-1][offset + i*w + w-1]               : COEFFS_UNAVAILABLE;
+    }
+}
+
+/* 7.3.5.3.1 */
+static void read_residual_luma_cavlc(Macroblock *mb, int type, int cbp_luma, uint8_t counts[24], Undo264Context *ctx) {
+    MacroblockResiduals *res = &mb->residuals;
+
+    uint8_t grid[GRID_SIZE] = {0};
+    read_neighbor_counts(grid, (const uint8_t (*)[24])counts, 0, 4, mb, ctx);
+
+    if (IS_INTRA16x16(type)) {
+        memset(res->luma_16x16_DC, 0, sizeof(res->luma_16x16_DC));
+        residual_block_cavlc(res->luma_16x16_DC, 1, 16, cavlc_predict_nC(&grid[grid_pos(0)]), ctx);
+        memset(res->luma_16x16_AC, 0, sizeof(res->luma_16x16_AC));
+    }
+
+    uint32_t coded = 0;
+    for (int i8x8 = 0; i8x8 < 4; i8x8++) {
+        if (!(cbp_luma & (1 << i8x8))) continue;
+        if (mb->t_8x8_flag) memset(res->luma_8x8_coeffs[i8x8], 0, sizeof(res->luma_8x8_coeffs[i8x8]));
+
+        for (int i4x4 = 0; i4x4 < 4; i4x4++) {
+            const int blk  = map_4x4[i8x8*4 + i4x4];
+            uint8_t *count = &grid[grid_pos(blk)];
+            const int nC   = cavlc_predict_nC(count);
+
+            int total;
+            if (mb->t_8x8_flag) { // the 4 blocks are interleaved
+                total = residual_block_cavlc(&res->luma_8x8_coeffs[i8x8][i4x4], 4, 16, nC, ctx);
+                if (total) coded |= CODED_LUMA_8X8(i8x8); // they are only one for the deblocking filter
+            } else {
+                if (IS_INTRA16x16(type)) {
+                    total = residual_block_cavlc(res->luma_16x16_AC[blk], 1, 15, nC, ctx);
                 } else {
-                    #if !CABAC
-                        ctx->total_coeffs[mb->mbAddr][blkIdx] = 0;
-                    #endif
-                    if (IS_INTRA16x16(type)) {
-                        memset(mb->residuals.luma_16x16_AC[blkIdx], 0, 15 * sizeof(int16_t));
-                    } else {
-                        memset(mb->residuals.luma_4x4_coeffs[blkIdx], 0, 16 * sizeof(int16_t));
-                    }
+                    memset(res->luma_4x4_coeffs[blk], 0, sizeof(res->luma_4x4_coeffs[blk]));
+                    total = residual_block_cavlc(res->luma_4x4_coeffs[blk], 1, 16, nC, ctx);
                 }
-
-                if (!sh->pps->cabac_flag && t_8x8_flag) {
-                    for (int i = 0; i < 16; i++) {
-                        mb->residuals.luma_8x8_coeffs[i8x8][4*i + i4x4] = mb->residuals.luma_4x4_coeffs[blkIdx][i];
-                    }
-                }
+                if (total) coded |= CODED_LUMA(blk);
             }
-            #if !CABAC
-                /* the 4 blocks are only one for the deblocking filter */
-                if (t_8x8_flag && (mb->meta->coded_blocks & CODED_LUMA_8X8(i8x8))) mb->meta->coded_blocks |= CODED_LUMA_8X8(i8x8);
-            #endif
-        } else if (cbp_luma & (1 << i8x8)) {
-            CACALL(residual_block, mb, i8x8, 0, LUMA_LEVEL_8x8, mb->residuals.luma_8x8_coeffs[i8x8],
-                    4*startIdx, 4*endIdx+3, 64, true, sh, ctx);
+            *count = counts[blk] = (uint8_t)total;
+        }
+    }
+    mb->meta->coded_blocks |= coded;
+}
+
+/* 7.3.5.3. 4:2:0 or monochrome */
+static void read_residual_cavlc(Macroblock *mb, int type, int cbp_luma, int cbp_chroma, SliceHeader *sh, Undo264Context *ctx) {
+    MacroblockResiduals *res = &mb->residuals;
+    uint8_t *counts = ctx->total_coeffs[mb->mbAddr];
+
+    memset(counts, 0, sizeof(ctx->total_coeffs[0]));
+    read_residual_luma_cavlc(mb, type, cbp_luma, counts, ctx);
+    if (sh->sps->chroma_format_idc == 0) return;
+
+    if (cbp_chroma) {
+        memset(res->chroma_DC, 0, sizeof(res->chroma_DC));
+        memset(res->chroma_AC, 0, sizeof(res->chroma_AC));
+        for (int c = 0; c < 2; c++) residual_block_cavlc(res->chroma_DC[c], 1, 4, -1, ctx);
+    }
+    if (!(cbp_chroma & 2)) return;
+
+    for (int c = 0; c < 2; c++) {
+        uint8_t grid[GRID_SIZE] = {0};
+        read_neighbor_counts(grid, (const uint8_t (*)[24])counts, 16 + 4*c, 2, mb, ctx);
+
+        for (int blk = 0; blk < 4; blk++) {
+            uint8_t *count = &grid[GRID_STRIDE + 1 + (blk & 1) + (blk >> 1) * GRID_STRIDE];
+            const int total = residual_block_cavlc(res->chroma_AC[c][blk], 1, 15, cavlc_predict_nC(count), ctx);
+            *count = counts[16 + 4*c + blk] = (uint8_t)total;
         }
     }
 }
 
-
-/* 7.3.5.3 */
-void CAFUNC(read_residual,
-    Macroblock *mb, int type, int t_8x8_flag, int startIdx, int endIdx, int cbp_luma, int cbp_chroma,
-    SliceHeader *sh, Undo264Context *ctx) {
-
-
-
-    CACALL(read_residual_luma, mb, type, t_8x8_flag, cbp_luma, startIdx, endIdx, sh, ctx);
-
-
-
-    if (sh->sps->chroma_format_idc == 1 || sh->sps->chroma_format_idc == 2) {
-
-        int numC8x8 = 4 /
-            (sub_width_c_info[sh->sps->chroma_format_idc] * sub_height_c_info[sh->sps->chroma_format_idc]);
-
-
-        for (int iCbCr = 0; iCbCr < 2; iCbCr++) {
-            if ((cbp_chroma & 3) && startIdx == 0) {
-                /* chroma DC residual present */
-                CACALL(residual_block, mb, 0, iCbCr, CHROMA_DC_LEVEL, mb->residuals.chroma_DC[iCbCr], 0, 4*numC8x8-1, 4*numC8x8, false, sh, ctx);
-            }
-        }
-
-        for (int iCbCr = 0; iCbCr < 2; iCbCr++) {
-            for (int i8x8 = 0; i8x8 < numC8x8; i8x8++) {
-                for (int i4x4 = 0; i4x4 < 4; i4x4++) {
-                    if (cbp_chroma & 2) {
-                        /* chroma AC residual present */
-                        CACALL(residual_block, mb, i4x4, iCbCr, CHROMA_AC_LEVEL, mb->residuals.chroma_AC[iCbCr][i8x8*4 + i4x4],
-                                _max(0, startIdx-1), endIdx-1, 15, false, sh, ctx);
-                    } else {
-                        #if !CABAC
-                            ctx->total_coeffs[mb->mbAddr][16 + iCbCr*4 + i4x4] = 0;
-                        #endif
-                        memset(mb->residuals.chroma_AC[iCbCr][i4x4], 0, 15 * sizeof(int16_t));
-                    }
-                }
-            }
-        }
-    }
-}
+#endif
 
 
 
@@ -779,6 +819,9 @@ void CAFUNC(read_macroblock,
         meta->coded_blocks = ~0u;
         meta->cbp_luma     = 15;
         meta->cbp_chroma   = 2;
+        #if !CABAC
+            memset(ctx->total_coeffs[mb->mbAddr], 16, 24);
+        #endif
 
         #if CABAC
             cabac_init_engine(ctx);
@@ -849,7 +892,7 @@ void CAFUNC(read_macroblock,
                 ? (pps->pic_init_qp + sh->slice_qp_delta + mb->mb_qp_delta + 52) % 52
                 : (ctx->prevQPY + mb->mb_qp_delta + 52) % 52;
 
-            CACALL(read_residual, mb, type, mb->t_8x8_flag, 0, 15, cbp_luma, cbp_chroma, sh, ctx);
+            CACALL(read_residual, mb, type, cbp_luma, cbp_chroma, sh, ctx);
         } else {
             mb->QPY = (uint32_t)mb->mbAddr == sh->first_mb
                 ? (pps->pic_init_qp + sh->slice_qp_delta + 52) % 52

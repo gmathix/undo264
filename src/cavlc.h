@@ -13,17 +13,6 @@
 #include "vlc.h"
 
 
-#define MAX_CODE_LENGTH   16
-
-
-
-
-
-#define MAX_COEFF_TOKEN_BITS    16
-#define MAX_TOTAL_ZEROS_BITS     9
-#define MAX_RUN_BEFORE_BITS     11
-
-
 extern const uint16_t coeff_token_lengths      [4][62];
 extern const uint16_t coeff_token_bits         [4][62];
 
@@ -58,12 +47,6 @@ typedef struct CavlcContext {
     MultiVLC total_zeros_cr422_vlc;
 
     MultiVLC run_before_vlc;
-
-    MultiVLC *nc_to_table[19];
-
-    int16_t level_val[64];
-    int16_t run_val[64];
-
 } CavlcContext;
 
 
@@ -72,16 +55,17 @@ void free_cavlc_ctx(CavlcContext *cavlc);
 void cavlc_init(Undo264Context *ctx, CavlcContext *cavlc);
 
 
-void  residual_block_cavlc (Macroblock *mb, int blkIdx, int iCbCr, int bt,
-    int16_t *coeffLevel, int startIdx, int endIdx, int maxNumCoeff, bool isLuma,
-    SliceHeader *sh, Undo264Context *ctx);
+/* returns how many coeffs are not 0 */
+int residual_block_cavlc(int16_t *coeffs, int step, int max_coeffs, int nC, Undo264Context *ctx);
 
 
-void  coeff_token    (Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, bool isLuma,
-                        int *totalCoeff, int *trailingOnes, int *nC,
-                        SliceHeader *sh, const Undo264Context *ctx);
-void  parse_level    (int16_t levelVal[], int totalCoeff, int trailingOnes, const Undo264Context *ctx);
-void  parse_run      (int16_t runVal[], int totalCoeff, int maxNumCoeff, int startIdx, int endIdx, const Undo264Context *ctx);
-void  reconstruct    (const int16_t levelVal[], const int16_t runVal[], int16_t coeffLevel[], int startIdx, int totalCoeff);
+/* number of coefficients of the neighbors that are not available, in the grids given to cavlc_predict_nC() */
+#define COEFFS_UNAVAILABLE 64
+
+/*  counts: position of the block in a grid (GRID_STRIDE) of the number of coefficients of each block */
+static always_inline int cavlc_predict_nC(uint8_t *counts) {
+    int sum = counts[-1] + counts[-GRID_STRIDE];
+    return sum < COEFFS_UNAVAILABLE ? (sum + 1) >> 1 : sum % COEFFS_UNAVAILABLE;
+}
 
 #endif //H264_CAVLC_H

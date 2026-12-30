@@ -817,7 +817,8 @@ void setup_slice_refs(Undo264Context *ctx, SliceHeader *sh) {
         ctx->slice_refs.l0_idx[0] = 0; // the colocated block refers to nothing (gap in frame_num, lost picture)
 
         for (unsigned i = 0; i <= sh->num_ref_idx_l0_active_minus1; i++) {
-            const Picture *pic0 = dpb->refs[L0][1+i], *pic1 = dpb->refs[L1][1+0];
+            Picture *pic0 = dpb->refs[L0][1+i];
+            Picture *pic1 = dpb->refs[L1][1+0];
             bool scaled = pic0 && pic1 && !pic_is_long_term_in(pic0, ctx->curr_pic->view_idx) && pic0->poc != pic1->poc;
             ctx->slice_refs.temporal_scale[i] = scaled ? dist_scale_factor(ctx->curr_pic, pic0, pic1) : 256;
         }
