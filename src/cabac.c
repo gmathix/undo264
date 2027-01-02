@@ -4,65 +4,42 @@
 
 #include "cabac.h"
 
-#include <stdalign.h>
-
 #include "util/mbutil.h"
-
-
-const int8_t p_state_idx[1024];
-const int8_t val_mps[1024];
-
-
 
 
 CabacContext *make_cabac_ctx(void) {
     CabacContext *cactx = calloc(1, sizeof(CabacContext));
     if (!cactx) return NULL;
 
-    cactx->p_state_idx = calloc(1024, sizeof(int8_t));
-    if (!cactx->p_state_idx) { free(cactx); return NULL; }
-
-    cactx->val_mps     = calloc(1024, sizeof(int8_t));
-    if (!cactx->val_mps) { free(cactx->p_state_idx); free(cactx); return NULL; }
-
-
-    memcpy(cactx->p_state_idx, p_state_idx, sizeof(p_state_idx));
-    memcpy(cactx->val_mps, val_mps, sizeof(val_mps));
-
+    for (int p = 0; p < 64; p++) {
+        for (int mps = 0; mps < 2; mps++) {
+            int s = p << 1 | mps;
+            cactx->next_state[0][s] = (uint8_t)(trans_idx[0][p] << 1 | mps);
+            cactx->next_state[1][s] = (uint8_t)(trans_idx[1][p] << 1 | (p == 0 ? 1 - mps : mps));
+        }
+    }
     return cactx;
 }
 void free_cabac_ctx(CabacContext *cactx) {
-    free(cactx->p_state_idx);
-    free(cactx->val_mps);
     free(cactx);
 }
 
-void cabac_init_ctx_vars(CabacContext *cactx, Slice *slice, int idc) {
-    int qpy = slice->sh->pps->pic_init_qp + slice->sh->slice_qp_delta;
+static void cabac_init_ctx_vars(CabacContext *cactx, Slice *slice, int idc) {
+    int qpy = _clip3(0, 51, slice->sh->pps->pic_init_qp + slice->sh->slice_qp_delta);
 
     for (int idx = 0; idx < 1024; idx++) {
-        int8_t m = cabac_init_vars[idc][idx][0];
-        int8_t n = cabac_init_vars[idc][idx][1];
-
-        int8_t pStateIdx, valMPS;
-        int8_t preCtxState = _clip3(1, 126, ((m * _clip3(0, 51, qpy)) >> 4) + n);
-        if (preCtxState <= 63) {
-            pStateIdx = (int8_t) (63 - preCtxState);
-            valMPS = 0;
-        } else {
-            pStateIdx = (int8_t) (preCtxState - 64);
-            valMPS = 1;
-        }
-
-        cactx->p_state_idx[idx] = pStateIdx;
-        cactx->val_mps[idx] = valMPS;
+        int m = cabac_init_vars[idc][idx][0];
+        int n = cabac_init_vars[idc][idx][1];
+        int preCtxState = _clip3(1, 126, ((m * qpy) >> 4) + n);
+        if (preCtxState <= 63)
+            cactx->state[idx] = (uint8_t) (63 - preCtxState) << 1;
+        else
+            cactx->state[idx] = (uint8_t)(preCtxState - 64) << 1 | 1;
     }
-
-    cactx->p_state_idx[276] = 63;
-    cactx->val_mps[276] = 0;
+    cactx->state[276] = 63 << 1;
 }
 
-void cabac_init(const Undo264Context *ctx) {
+void cabac_init(Undo264Context *ctx) {
     Slice *slice = ctx->current_slice;
 
     int idc = IS_I_SLICE(slice->sh->slice_type) ? 0 : slice->sh->cabac_init_idc + 1;
@@ -71,52 +48,35 @@ void cabac_init(const Undo264Context *ctx) {
     cabac_init_engine(ctx);
 }
 
-void cabac_init_engine(const Undo264Context *ctx) {
-    ctx->cabac->codIRange       = 510;
-    ctx->cabac->codIOffset      = (int16_t) read_u(ctx->br, 9);
+void cabac_init_engine(Undo264Context *ctx) {
+    /* the CABAC engine moves the position of the context's bitreader,
+     * since syntax element within a slice is CABAC, except PCM samples.
+     * Both PCM and end of slice give back the position to the bitreader, in cabac_leave_engine(). */
+    ctx->cabac->engine = (CabacEngine) {
+        .range = 510,
+        .bits  = -9,
+        .data  = ctx->br->data,
+        .size  = ctx->br->size,
+        .pos   = bitreader_bits_consumed(ctx->br) / 8,
+    };
+    cabac_refill(&ctx->cabac->engine);
+}
+
+void cabac_leave_engine(Undo264Context *ctx) {
+    CabacEngine *e = &ctx->cabac->engine;
+    bitreader_seek(ctx->br, e->pos * 8 - (size_t)e->bits);
 }
 
 
 
 
-int cabac_get_bit_term(const Undo264Context *ctx) {
-    CabacContext *cactx = ctx->cabac;
 
-    cactx->codIRange -= 2;
-
-
-    int bin;
-    if (cactx->codIOffset >= cactx->codIRange) {
-        bin = 1;
-    } else {
-        bin = 0;
-        while (cactx->codIRange < 256) {
-            cactx->codIRange <<= 1;
-            cactx->codIOffset = (cactx->codIOffset << 1) | read_u(ctx->br, 1);
-        }
-    }
-
-    return bin;
-}
-
-int cabac_get_bit_bypass(const Undo264Context *ctx) {
-    CabacContext *cactx = ctx->cabac;
-
-    cactx->codIOffset = (cactx->codIOffset << 1) | read_u(ctx->br, 1);
-    if (cactx->codIOffset >= cactx->codIRange) {
-        cactx->codIOffset -= cactx->codIRange;
-        return 1;
-    }
-
-    return 0;
-}
-
-
-/* 9.3.3.1.1.9. blkIdx: raster order for the luma blocks, 0-3 for the chroma ones */
-static int read_coded_block_flag(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, const Undo264Context *ctx) {
+/* 9.3.3.1.1.9
+ * blkIdx in raster order for the luma blocks, 0-3 for the chroma blocks */
+static int read_coded_block_flag(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, Undo264Context *ctx) {
     static const int16_t ctxIdxOffset[5] = {85, 85+4, 85+8, 85+12, 85+16};
 
-    const uint32_t cur = mb->meta->coded_blocks;
+    uint32_t cur = mb->meta->coded_blocks;
     int a, b;
     if (blockType == LUMA_LEVEL_4x4 || blockType == LUMA_INTRA_16x16_AC_LEVEL) {
         a = blkIdx & 3   ? cur >> (blkIdx - 1) : mb->left_blocks >> (blkIdx + 3);
@@ -134,109 +94,95 @@ static int read_coded_block_flag(Macroblock *mb, int blkIdx, int iCbCr, BlockTyp
     return cabac_get_bit(ctx, ctxIdxOffset[blockType] + (a & 1) + 2*(b & 1));
 }
 
-int read_significant_coeff_flag(int coeffIdx, BlockType blockType, const Undo264Context *ctx) {
-    static const int16_t ctxIdxOffset[14] = {105, 105, 105, 105, 105, 402, 484, 484, 484, 660, 528, 528, 528, 718};
-    static const int8_t ctxIdxCatOffset[14] = {0, 15, 29, 44, 47, 0, 0, 15, 29, 0, 0, 15, 29, 0};
-    static const alignas(64) int8_t ctxIdxInc[2][64] = {
-        {
-            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-            16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-            32, 33, 34, 35, 36 ,37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-            48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
-        }, {
-            0, 1, 2, 3, 4, 5, 5, 4, 4, 3, 3, 4, 4, 4, 5, 5,
-            4, 4, 4, 4, 3, 3, 6, 7, 7, 7, 8, 9, 10, 9, 8, 7,
-            7, 6, 11, 12, 13, 11, 6, 7, 8, 9, 14, 10, 9, 8, 6, 11,
-            12, 13, 11, 6, 9, 14, 10, 9, 11, 12, 13, 11, 14, 10, 12, -1
-        }
-    };
-    // 9.3.3.1.3 uses a computed ctxIdxInc for CHROMA_DC, but in 4:2:0 it will always equal to coeffIdx
-    // so we use a separate ctxIdx table only for LUMA_LEVEL_8x8
-    int ctxIdx = ctxIdxOffset[blockType] + ctxIdxCatOffset[blockType] + ctxIdxInc[blockType == LUMA_LEVEL_8x8][coeffIdx];
+/* first contexts of the syntax elements for each type of block: ctxIdxOffset + ctxBlockCatOffset */
+static const int16_t significant_coeff_ctx[14] = {
+    105+0, 105+15, 105+29, 105+44, 105+47, 402, 484+0, 484+15, 484+29, 660, 528+0, 528+15, 528+29, 718
+};
+static const int16_t last_significant_coeff_ctx[14] = {
+    166+0, 166+15, 166+29, 166+44, 166+47, 417, 572+0, 572+15, 572+29, 690, 616+0, 616+15, 616+29, 748
+};
+static const int16_t coeff_abs_level_ctx[14] = {
+    227+0, 227+10, 227+20, 227+30, 227+39, 426, 952+0, 952+10, 952+20, 708, 982+0, 982+10, 982+20, 766
+};
+
+/* ctxIdxInc of the 8x8 blocks. for the others it is the position of the coefficient: 9.3.3.1.3 has a formula for the DC of
+ * chroma, but it gives the same in 4:2:0 */
+static const uint8_t significant_coeff_inc_8x8[63] = {
+     0,  1,  2,  3,  4,  5,  5,  4,  4,  3,  3,  4,  4,  4,  5,  5,
+     4,  4,  4,  4,  3,  3,  6,  7,  7,  7,  8,  9, 10,  9,  8,  7,
+     7,  6, 11, 12, 13, 11,  6,  7,  8,  9, 14, 10,  9,  8,  6, 11,
+    12, 13, 11,  6,  9, 14, 10,  9, 11, 12, 13, 11, 14, 10, 12
+};
+static const uint8_t last_significant_coeff_inc_8x8[63] = {
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8
+};
 
 
-    return cabac_get_bit(ctx, ctxIdx);
-}
 
-int read_last_significant_coeff_flag(int coeffIdx, BlockType blockType, const Undo264Context *ctx) {
-    static const int16_t ctxIdxOffset[14] = {166, 166, 166, 166, 166, 417, 572, 572, 572, 690, 616, 616, 616, 748};
-    static const int8_t ctxIdxCatOffset[14] = {0, 15, 29, 44, 47, 0, 0, 15, 29, 0, 0, 15, 29, 0};
-    static const alignas(64) int8_t ctxIdxInc[2][64] = {
-        {
-            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-            16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
-            32, 33, 34, 35, 36 ,37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-            48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
-        }, {
-            0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-            2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-            3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
-            5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8
-        }
-    };
-
-    int ctxIdx = ctxIdxOffset[blockType] + ctxIdxCatOffset[blockType] + ctxIdxInc[blockType == LUMA_LEVEL_8x8][coeffIdx];
-
-    return cabac_get_bit(ctx, ctxIdx);
-}
-
-int read_coeff_abs_level(int numDecodAbsEq1, int numDecodAbsGt1, BlockType blockType, const Undo264Context *ctx) {
-    static const int16_t ctxIdxOffset[14] = {227, 227, 227, 227, 227, 426, 952, 952, 952, 708, 982, 982, 982, 766}; // for prefix
-    static const int8_t ctxIdxCatOffset[14] = {0, 10, 20, 30, 39, 0, 0, 10, 20, 0, 0, 10, 20, 0};
-
-    int ctxIdx = ctxIdxOffset[blockType] + ctxIdxCatOffset[blockType];
-
-
-    int val = 0;
-    long str = 0;
-    int inc0 = (numDecodAbsGt1 == 0) * _min(4, 1 + numDecodAbsEq1);
-    int inc1 = 5 + _min(4 - (blockType == CHROMA_DC_LEVEL), numDecodAbsGt1);
-    while (str += str + cabac_get_bit(ctx, ctxIdx + (val == 0)*inc0 + (val > 0)*inc1),
-           (str & 1) && str != 0x3FFF) {
-        val++;
+static int read_level_suffix(CabacEngine *e, Undo264Context *ctx) {
+    int k = 0, suffix = 0;
+    while (cabac_decode_bypass(e)) {
+        suffix += 1 << k++;
+        DEC_CHECK(ctx, k < 20, UNDO264_ERR_BITSTREAM, "coeff_abs_level_minus1 is too long");
     }
-    if (str == 0x3FFF) {
-        val = 14;
+    while (k--) suffix += cabac_decode_bypass(e) << k;
+    return suffix;
+}
 
-        int k = 0;
-        int bin;
-        int symbol = 0, bin_symbol = 0;
 
-        do {
-            bin = cabac_get_bit_bypass(ctx);
-            if (bin == 1) {
-                symbol += 1 << k;
-                k++;
-            }
-        } while (bin != 0);
-        while (k--) {
-            if (cabac_get_bit_bypass(ctx) == 1) {
-                bin_symbol |= 1 << k;
-            }
-        }
-        val += symbol + bin_symbol;
+static always_inline void read_coeffs(int16_t *coeffs, int max_coeffs, BlockType type, bool is_8x8, Undo264Context *ctx) {
+    CabacContext *cactx = ctx->cabac;
+    uint8_t (*next)[128] = cactx->next_state;
+    CabacEngine e = cactx->engine;
 
-        return val + 1;
-    } else {
-        return val + 1;
+    uint8_t *significant = &cactx->state[significant_coeff_ctx[type]];
+    uint8_t *last        = &cactx->state[last_significant_coeff_ctx[type]];
+
+    uint8_t pos[64];
+    int count = 0;
+    int i;
+    for (i = 0; i < max_coeffs - 1; i++) {
+        if (!cabac_decode(&e, &significant[is_8x8 ? significant_coeff_inc_8x8[i] : i], next)) continue;
+        pos[count++] = (uint8_t)i;
+        if (cabac_decode(&e, &last[is_8x8 ? last_significant_coeff_inc_8x8[i] : i], next)) break;
     }
+    if (i == max_coeffs - 1) pos[count++] = (uint8_t)i; // the last one is not sent, it can only be significant
+
+
+    uint8_t *level = &cactx->state[coeff_abs_level_ctx[type]];
+    int max_gt1 = type == CHROMA_DC_LEVEL ? 3 : 4;
+    int inc_first = 1;
+    int gt1 = 0;
+
+    while (count--) {
+        int abs_level = 1;
+        if (!cabac_decode(&e, &level[inc_first], next)) {
+            if (inc_first > 0 && inc_first < 4) inc_first++;
+        } else {
+            uint8_t *state = &level[5 + gt1];
+            abs_level = 2;
+            while (abs_level < 15 && cabac_decode(&e, state, next)) abs_level++;
+            if (abs_level == 15) abs_level += read_level_suffix(&e, ctx);
+            inc_first = 0;
+            if (gt1 < max_gt1) gt1++;
+        }
+        int sign = -cabac_decode_bypass(&e);
+        coeffs[pos[count]] = (int16_t)((abs_level ^ sign) - sign);
+    }
+
+    cactx->engine = e;
 }
 
-int read_coeff_sign_flag(const Undo264Context *ctx) {
-    // uses bypass, no ctxIdx to compute
-    return cabac_get_bit_bypass(ctx);
-}
-
-void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, int16_t *coeffLevel,
-    int startIdx, int endIdx, int maxNumCoeff, bool isLuma, struct SliceHeader *sh, const Undo264Context *ctx) {
-
-    dontuse(isLuma) dontuse(sh)
-
-
+/* 7.3.5.3.3 */
+void residual_block_cabac(Macroblock *mb, int blkIdx, int iCbCr, BlockType blockType, int16_t *coeffLevel, int maxNumCoeff,
+                          Undo264Context *ctx) {
 
     memset(coeffLevel, 0, maxNumCoeff * sizeof(int16_t));
 
-    /* it is not sent for the 8x8 blocks: cbp_luma tells */
+    /* it is not sent for the 8x8 blocks: cbp_luma tells! */
     if (blockType != LUMA_LEVEL_8x8 && !read_coded_block_flag(mb, blkIdx, iCbCr, blockType, ctx)) return;
 
     switch (blockType) {
@@ -249,41 +195,8 @@ void residual_block_cabac  (Macroblock *mb, int blkIdx, int iCbCr, BlockType blo
         default: break; // 4:4:4 only
     }
 
-
-    int8_t significant_coeff_flag[64];
-
-    int numDecodAbsEq1 = 0;
-    int numDecodAbsGt1 = 0;
-
-
-    int numCoeff = endIdx + 1;
-    int i = startIdx;
-    while (i < numCoeff - 1) {
-        significant_coeff_flag[i] = read_significant_coeff_flag(i, blockType, ctx);
-        if (significant_coeff_flag[i]) {
-            int8_t last_significant_coeff_flag = read_last_significant_coeff_flag(i, blockType, ctx);
-            if (last_significant_coeff_flag) {
-                numCoeff = i + 1;
-            }
-        }
-        i++;
-    }
-
-    int coeff_abs_level, coeff_sign_flag;
-    coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-    coeff_sign_flag = read_coeff_sign_flag(ctx);
-    coeffLevel[numCoeff - 1] = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
-    numDecodAbsEq1 += coeff_abs_level == 1;
-    numDecodAbsGt1 += coeff_abs_level > 1;
-    for (int i = numCoeff - 2; i >= startIdx; i--) {
-        if (significant_coeff_flag[i]) {
-            coeff_abs_level = read_coeff_abs_level(numDecodAbsEq1, numDecodAbsGt1, blockType, ctx);
-            coeff_sign_flag = read_coeff_sign_flag(ctx);
-            coeffLevel[i]   = (int16_t) (coeff_abs_level * (1 - 2*coeff_sign_flag));
-            numDecodAbsEq1 += coeff_abs_level == 1;
-            numDecodAbsGt1 += coeff_abs_level > 1;
-        }
-    }
+    if (blockType == LUMA_LEVEL_8x8) read_coeffs(coeffLevel, 64, LUMA_LEVEL_8x8, true, ctx);
+    else                             read_coeffs(coeffLevel, maxNumCoeff, blockType, false, ctx);
 }
 
 
@@ -816,7 +729,7 @@ const int8_t cabac_init_vars[4][1024][2] = {
     }
 };
 
-const int16_t range_tab_lps[64][4] = {
+const uint8_t range_tab_lps[64][4] = {
     {128, 176, 208, 240}, {128, 167, 197, 227},
     {128, 158, 187, 216}, {123, 150, 178, 205},
     {116, 142, 169, 195}, {111, 135, 160, 185},

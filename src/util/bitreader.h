@@ -136,6 +136,15 @@ static always_inline void bitreader_rewind(BitReader *br, size_t n) {
     br->cache_pos = new_pos_bits % 8;
 }
 
+/* goes to a position in bits from the start of the data */
+static always_inline void bitreader_seek(BitReader *br, size_t pos) {
+    size_t size = br->size * 8;
+    br->byte_pos       = pos / 8;
+    br->cache_pos      = pos % 8;
+    br->bits_remaining = pos < size ? size - pos : 0;
+    bitreader_refill(br);
+}
+
 static always_inline bool bitreader_byte_aligned(BitReader *br) {
     return br->cache_pos % 8 == 0;
 }

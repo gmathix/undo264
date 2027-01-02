@@ -33,18 +33,18 @@
 #if CABAC
 
 /* 7.3.5.3.1 */
-static void read_residual_luma_cabac(Macroblock *mb, int type, int cbp_luma, SliceHeader *sh, Undo264Context *ctx) {
+static void read_residual_luma_cabac(Macroblock *mb, int type, int cbp_luma, Undo264Context *ctx) {
     MacroblockResiduals *res = &mb->residuals;
 
     if (IS_INTRA16x16(type)) {
-        residual_block_cabac(mb, 0, 0, LUMA_INTRA_16x16_DC_LEVEL, res->luma_16x16_DC, 0, 15, 16, true, sh, ctx);
+        residual_block_cabac(mb, 0, 0, LUMA_INTRA_16x16_DC_LEVEL, res->luma_16x16_DC, 16, ctx);
     }
 
     for (int i8x8 = 0; i8x8 < 4; i8x8++) {
         const bool coded = cbp_luma & (1 << i8x8);
 
         if (mb->t_8x8_flag) {
-            if (coded) residual_block_cabac(mb, i8x8, 0, LUMA_LEVEL_8x8, res->luma_8x8_coeffs[i8x8], 0, 63, 64, true, sh, ctx);
+            if (coded) residual_block_cabac(mb, i8x8, 0, LUMA_LEVEL_8x8, res->luma_8x8_coeffs[i8x8], 64, ctx);
             continue;
         }
         for (int i4x4 = 0; i4x4 < 4; i4x4++) {
@@ -52,9 +52,9 @@ static void read_residual_luma_cabac(Macroblock *mb, int type, int cbp_luma, Sli
             if (!coded) {
                 if (IS_INTRA16x16(type)) memset(res->luma_16x16_AC[blk], 0, sizeof(res->luma_16x16_AC[blk]));
             } else if (IS_INTRA16x16(type)) {
-                residual_block_cabac(mb, blk, 0, LUMA_INTRA_16x16_AC_LEVEL, res->luma_16x16_AC[blk], 0, 14, 15, true, sh, ctx);
+                residual_block_cabac(mb, blk, 0, LUMA_INTRA_16x16_AC_LEVEL, res->luma_16x16_AC[blk], 15, ctx);
             } else {
-                residual_block_cabac(mb, blk, 0, LUMA_LEVEL_4x4, res->luma_4x4_coeffs[blk], 0, 15, 16, true, sh, ctx);
+                residual_block_cabac(mb, blk, 0, LUMA_LEVEL_4x4, res->luma_4x4_coeffs[blk], 16, ctx);
             }
         }
     }
@@ -64,18 +64,18 @@ static void read_residual_luma_cabac(Macroblock *mb, int type, int cbp_luma, Sli
 static void read_residual_cabac(Macroblock *mb, int type, int cbp_luma, int cbp_chroma, SliceHeader *sh, Undo264Context *ctx) {
     MacroblockResiduals *res = &mb->residuals;
 
-    read_residual_luma_cabac(mb, type, cbp_luma, sh, ctx);
+    read_residual_luma_cabac(mb, type, cbp_luma, ctx);
     if (sh->sps->chroma_format_idc == 0) return;
 
     for (int c = 0; c < 2 && cbp_chroma; c++) {
-        residual_block_cabac(mb, 0, c, CHROMA_DC_LEVEL, res->chroma_DC[c], 0, 3, 4, false, sh, ctx);
+        residual_block_cabac(mb, 0, c, CHROMA_DC_LEVEL, res->chroma_DC[c], 4, ctx);
     }
     if (cbp_chroma == 1) memset(res->chroma_AC, 0, sizeof(res->chroma_AC));
     if (!(cbp_chroma & 2)) return;
 
     for (int c = 0; c < 2; c++) {
         for (int blk = 0; blk < 4; blk++) {
-            residual_block_cabac(mb, blk, c, CHROMA_AC_LEVEL, res->chroma_AC[c][blk], 0, 14, 15, false, sh, ctx);
+            residual_block_cabac(mb, blk, c, CHROMA_AC_LEVEL, res->chroma_AC[c][blk], 15, ctx);
         }
     }
 }
@@ -790,6 +790,9 @@ void CAFUNC(read_macroblock,
 
 
     if (type == MB_TYPE_INTRA_PCM) { // just inject the samples directly
+        #if CABAC
+            cabac_leave_engine(ctx);
+        #endif
         while (!bitreader_byte_aligned(br)) {
             bitreader_skip_bits(br, 1);
         }
@@ -1043,6 +1046,8 @@ void CAFUNC(decode_slice,
             }
             int end_of_slice_flag = cabac_get_bit_term(ctx);
             moreDataFlag = !end_of_slice_flag;
+            DEC_CHECK(ctx, !cabac_overread(&ctx->cabac->engine), UNDO264_ERR_BITSTREAM,
+                "the slice data ends before its last macroblock (mbAddr %d). The stream may have been truncated mid-frame", currMbAddr);
         }
 
         if (moreDataFlag) {
