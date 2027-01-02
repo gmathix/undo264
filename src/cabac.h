@@ -8,7 +8,17 @@
 
 #include "mb.h"
 
-
+/* Optimization history on branch perf-2
+ *
+ *
+ * Commit 0a52a560:
+ * - codIOffset is the top of a 64-bit register, that is refilled 5 bytes at a time. It was read one bit at
+ *   a time, through the bit reader and its checks. The position goes back to the bitreader for I_PCM only.
+ * - pStateIdx and valMPS are in the same byte, in the context instead of 2 allocations. The next state
+ *   comes from a table, and the least probable symbol is selected with a mask.
+ * - The coeffs of a block are read by one function, with the engine in registers, that keeps the positions of the
+ *   significant ones instead of going over the 64 flags again
+ */
 
 extern const int8_t  cabac_init_vars[4][1024][2];
 extern const uint8_t range_tab_lps[64][4];
