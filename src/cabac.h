@@ -11,7 +11,7 @@
 /* Optimization history on branch perf-2
  *
  *
- * Commit 0a52a560:
+ * Commit a1364f5b:
  * - codIOffset is the top of a 64-bit register, that is refilled 5 bytes at a time. It was read one bit at
  *   a time, through the bit reader and its checks. The position goes back to the bitreader for I_PCM only.
  * - pStateIdx and valMPS are in the same byte, in the context instead of 2 allocations. The next state

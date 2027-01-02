@@ -13,7 +13,7 @@
 
 /* Optimization history on branch perf-2
  *
- * Commit be1e39ac:
+ * Commit fd27683c:
  * - The VLC tables are read in two steps of 8 bits at most, with 2 bytes per entry (coeff_token had two arrays
  *   128kb per nC range), read at an index whose low bits are the next codes : about every read was out of the L1 cache
  * - The numbers of coeffs that nC is predicted from are in a small grid, filled once per macroblock with those of the neighbors
